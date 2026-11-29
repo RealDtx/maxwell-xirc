@@ -11,6 +11,7 @@ Notable changes per release. Older releases: see the GitHub release pages.
 
 ### Changed
 - **Docker: bundled MariaDB is the default** — `deploy/.env.example` and the installer (`scripts/install.sh` → docker) now start the `mariadb` profile; SQLite stays available (`COMPOSE_PROFILES=`, `DB_DRIVER=sqlite`). Existing installs keep their database: the compose file's fallbacks are unchanged and an existing `.env` is reused as is.
+- **MariaDB/MySQL at startup**: xirc waits up to 2 minutes for the database to accept connections (logged once) instead of exiting and being restarted — e.g. when its MariaDB container is still starting at boot. A wrong password or database name still fails at once.
 
 ## [v0.13.3-beta] - 2026-11-04
 

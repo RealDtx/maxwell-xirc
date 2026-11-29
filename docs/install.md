@@ -70,7 +70,7 @@ The wizard:
    hidden, passed via `XIRC_ADMIN_PASSWORD`, never on the command line) and
    runs `xirc --create-admin` as the `xirc` user. Defaults to yes on a first
    install; on a re-run it defaults to no (yes resets that admin's password).
-   Only then does it run `systemctl enable --now xirc`.
+   Only then does it enable and start the service (`systemctl enable xirc`, `systemctl restart xirc`).
 8. **Reverse proxy** — detects installed nginx/Apache and offers to configure
    one or both, as either a standalone site (own hostname) or a subpath of an
    existing site. See [Reverse proxy](#reverse-proxy).

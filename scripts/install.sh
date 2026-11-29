@@ -352,8 +352,8 @@ done
 unset ADMIN_PW ADMIN_PW2
 
 systemctl daemon-reload
-systemctl enable --now xirc
-systemctl restart xirc
+systemctl enable --quiet xirc
+systemctl restart xirc   # starts it, or restarts it with a new binary/config
 say "Service xirc started (logs: journalctl -u xirc -f)"
 
 # ── proxy install ─────────────────────────────────────────────────────────────

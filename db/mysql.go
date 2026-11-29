@@ -3,12 +3,15 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 // mysqlMigrationStatements returns MySQL-compatible CREATE TABLE statements.
@@ -250,21 +253,65 @@ type MySQLStore struct {
 }
 
 func NewMySQLStore(dsn string) (*MySQLStore, error) {
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
-	}
-	db, err := sql.Open("mysql", dsn+sep+"parseTime=true")
+	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening mysql: %w", err)
 	}
+	cfg.ParseTime = true
+	// The driver logs every dropped connection ("packets.go: unexpected EOF"),
+	// which is expected while the server starts up: quiet until it answers.
+	logger := &startupLogger{out: log.New(os.Stderr, "[mysql] ", log.Ldate|log.Ltime)}
+	logger.quiet.Store(true)
+	cfg.Logger = logger
+	conn, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("opening mysql: %w", err)
+	}
+	db := sql.OpenDB(conn)
 
-	if err := db.Ping(); err != nil {
+	err = waitForMySQL(db)
+	logger.quiet.Store(false)
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("pinging mysql: %w", err)
 	}
 
 	return &MySQLStore{db: db}, nil
+}
+
+// startupLogger drops the driver's messages while quiet is set.
+type startupLogger struct {
+	quiet atomic.Bool
+	out   *log.Logger
+}
+
+func (l *startupLogger) Print(v ...any) {
+	if !l.quiet.Load() {
+		l.out.Print(v...)
+	}
+}
+
+// mysqlStartupWait bounds how long startup waits for a database that isn't
+// accepting connections yet (e.g. its container starts alongside xirc at boot).
+var mysqlStartupWait = 2 * time.Minute
+
+// waitForMySQL pings until the server answers. Connection errors (refused,
+// still initialising) are retried; an answer from the server itself, such as
+// a wrong password or unknown database, fails at once.
+func waitForMySQL(db *sql.DB) error {
+	deadline := time.Now().Add(mysqlStartupWait)
+	for logged := false; ; {
+		err := db.Ping()
+		var serverErr *mysql.MySQLError
+		if err == nil || errors.As(err, &serverErr) || time.Now().After(deadline) {
+			return err
+		}
+		if !logged {
+			log.Printf("database: waiting for MySQL/MariaDB to accept connections (%v)", err)
+			logged = true
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 func (s *MySQLStore) Close() error {
