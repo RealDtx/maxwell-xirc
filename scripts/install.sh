@@ -157,8 +157,12 @@ ask "Install directory" "/opt/xirc" INSTALL_DIR
 ask "Downloads directory (files arrive here)" "/srv/downloads" DOWNLOADS_DIR
 ask "Temp directory (in-progress transfers)" "${DOWNLOADS_DIR}/.tmp" TEMP_DIR
 ask "Media library (finished downloads are sorted here)" "/srv/media" MEDIA_DIR
-ask "Database (sqlite / mysql)" "sqlite" DB_DRIVER
-if [[ "${DB_DRIVER,,}" == mysql* || "${DB_DRIVER,,}" == maria* ]]; then
+ask "Database (sqlite / docker = MariaDB in a container / existing = your MariaDB/MySQL)" "sqlite" DB_DRIVER
+DB_CONTAINER=n
+if [[ "${DB_DRIVER,,}" == d* ]]; then
+    # Started once the install dir exists (owned by xirc), see below.
+    DB_DRIVER=mysql; DB_PATH=""; DB_CONTAINER=y
+elif [[ "${DB_DRIVER,,}" == e* || "${DB_DRIVER,,}" == mysql* || "${DB_DRIVER,,}" == maria* ]]; then
     DB_DRIVER=mysql; DB_PATH=""
     ask_mysql 127.0.0.1
 else
@@ -212,6 +216,7 @@ ensure_owned_dir() { # $1 dir — create if missing (owned by xirc); an existing
 }
 ensure_owned_dir "$INSTALL_DIR"
 ensure_owned_dir "$INSTALL_DIR/data"
+[[ $DB_CONTAINER == y ]] && native_db_container "$INSTALL_DIR"
 [[ -n "$DB_PATH" ]] && ensure_owned_dir "$(dirname "$DB_PATH")"
 install -m 0755 "$BIN_SRC" "$INSTALL_DIR/xirc"
 

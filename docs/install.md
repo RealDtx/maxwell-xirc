@@ -18,6 +18,13 @@ Docker or `make deploy`, create it with `--create-admin` (below) — otherwise
 the first visitor gets to create it. **Don't make xirc reachable from other
 machines until an admin exists.** See [Users & login](#users--login).
 
+**Database** — every combination works, and `install.sh` sets each one up:
+
+| xirc runs | SQLite | MariaDB in a container | Your own MariaDB/MySQL (any host) |
+|---|---|---|---|
+| natively (systemd) | `sqlite` (default) | `docker` — starts `xirc-db` from `deploy/mariadb-compose.yaml` on `127.0.0.1` | `existing` |
+| in Docker | `sqlite` (not on Docker Desktop for Windows/macOS) | `bundled` (default) — the `mariadb` profile | `existing` (on the host, remote, or another container) |
+
 ---
 
 ## Option A — `scripts/install.sh`
@@ -31,8 +38,13 @@ The wizard:
 
 1. **Asks for paths** — install directory (`/opt/xirc`), downloads directory
    (`/srv/downloads`), temp directory, media directory (`/srv/media`),
-   database (SQLite path or MySQL/MariaDB DSN), and the port xirc listens on
-   (`8085`, bound to `127.0.0.1`).
+   database (`sqlite` with its file path, `docker` = a MariaDB container with
+   generated passwords, set up in `<install dir>/mariadb/` and published on
+   `127.0.0.1` only (port 3306, or 3307 if that's taken), or `existing` =
+   host/port/name/user/password of your MariaDB/MySQL), and the port xirc
+   listens on (`8085`, bound to `127.0.0.1`). The container needs Docker; the
+   wizard offers to install it. Re-running reuses the container's stored
+   passwords (`<install dir>/mariadb/.env`).
 2. **Finds a binary** — offers a prebuilt `scripts/xirc` next to the script
    (showing its date) if there is one, else builds from source into a
    temporary directory if a Go toolchain matching `go.mod`'s version is on
@@ -85,8 +97,8 @@ it — useful if you manage nginx/Apache yourself and just want the snippet.
 
 **Guided:** `sudo scripts/install.sh` → choose `docker` walks through the
 same setup as below — install directory, downloads/media paths, listen
-address, login networks — and prompts for the database: `sqlite` (default),
-`bundled` (starts the `mariadb` profile with generated passwords), or
+address, login networks — and prompts for the database: `bundled` (default — starts the `mariadb` profile
+with generated passwords), `sqlite`, or
 `existing` (your own MariaDB/MySQL, reachable on this host, remotely, or in
 another container; see the sub-list under MariaDB below). It writes `.env`
 and `docker-compose.yaml`, starts the stack, and offers to create the admin
@@ -98,7 +110,7 @@ Manual:
 
 ```bash
 cd deploy
-cp .env.example .env   # edit DOWNLOADS_DIR, MEDIA_DIR, PUID/PGID
+cp .env.example .env   # edit DOWNLOADS_DIR, MEDIA_DIR, PUID/PGID and the two MYSQL_*PASSWORDs
 mkdir -p data && sudo chown 1000:1000 data   # your PUID:PGID from .env
 docker compose up -d
 docker exec -it xirc xirc --create-admin <name>   # optional, see below
@@ -121,7 +133,8 @@ mode and locking, and writes then fail with "database is locked" (login,
 queuing and clearing downloads). xirc logs `sqlite: WARNING: WAL mode
 unavailable` at startup when that's the case. To move an existing install,
 stop it, copy the whole directory (with `data/`) into WSL and start it from
-there. MariaDB (the `mariadb` profile) isn't affected.
+there — or use the bundled MariaDB (the default), whose data lives in a
+Docker volume and isn't affected.
 
 The port is published on `127.0.0.1:8085` only, and a browser on the Docker
 host itself (http://localhost:8085) is admin without logging in — the last
@@ -141,9 +154,9 @@ can create one.
 | `TZ` | Container timezone (default `UTC`) |
 | `BIND` | Address the port is published on — `127.0.0.1` (default: only this machine — admin without login — or a reverse proxy on it) or `0.0.0.0` (reachable from the LAN) |
 | `TRUSTED_NETWORKS`, `TRUSTED_ROLE` | See [Users & login](#users--login) |
-| `DB_DRIVER`, `DB_DSN` | `sqlite` (default) or `mysql`; `DB_DSN` is only needed for `mysql` — see MariaDB below |
-| `COMPOSE_PROFILES` | Set to `mariadb` to start the bundled `xirc-db` container |
-| `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` | Only used with the `mariadb` profile below |
+| `DB_DRIVER`, `DB_DSN` | `mysql` with the bundled MariaDB (default in `.env.example`) or `sqlite`; `DB_DSN` is only needed for `mysql` — see Database below |
+| `COMPOSE_PROFILES` | `mariadb` (default in `.env.example`) starts the bundled `xirc-db` container; empty for SQLite or your own MariaDB/MySQL |
+| `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` | Passwords of the bundled MariaDB — set before the first start |
 | `XIRC_SERVER_PREFIX` | Only with a subpath reverse proxy, e.g. `/xirc` |
 
 Volumes: `./data:/data` (SQLite DB, `config.yaml` override, channel logs,
@@ -161,21 +174,27 @@ anything else. Mount the `/data` directory (as above), not a single
 which a single-file bind mount doesn't allow (xirc then falls back to a
 non-atomic in-place write).
 
-**MariaDB** (optional, instead of the default SQLite) — set in `.env`:
+**Database:** `.env.example` uses the bundled MariaDB:
 
 ```bash
 COMPOSE_PROFILES=mariadb
-DB_DRIVER=mysql
-DB_DSN=xirc:<MYSQL_PASSWORD>@tcp(db:3306)/xirc
 MYSQL_ROOT_PASSWORD=<random>
-MYSQL_PASSWORD=<random>   # same value as in DB_DSN above
+MYSQL_PASSWORD=<random>
+DB_DRIVER=mysql
+DB_DSN=xirc:${MYSQL_PASSWORD}@tcp(db:3306)/xirc
 ```
 
-then `docker compose up -d` — Compose reads `COMPOSE_PROFILES` from `.env`
-and starts a `mariadb:11` container (`xirc-db`) alongside `xirc`. Both
+`docker compose up -d` reads `COMPOSE_PROFILES` from `.env` and starts a
+`mariadb:11` container (`xirc-db`, data in the `db_data` volume) alongside
+`xirc`. Set both passwords before the first start — MariaDB stores them when
+it initialises and ignores later changes in `.env`. Both
 `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD` must be set: if either is empty,
 `xirc-db` refuses to initialise and restarts in a loop — check `docker logs
 xirc-db` if the database doesn't come up.
+
+**SQLite** instead (no second container): `COMPOSE_PROFILES=`,
+`DB_DRIVER=sqlite`, `DB_DSN=` — the database is then `./data/xirc.db`. Not on
+Docker Desktop for Windows/macOS (see above).
 
 For an existing MariaDB/MySQL instead of the bundled one, leave
 `COMPOSE_PROFILES` empty and set `DB_DRIVER=mysql` / `DB_DSN`:

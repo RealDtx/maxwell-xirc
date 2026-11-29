@@ -1,0 +1,27 @@
+# MariaDB in a container for a *native* xirc install (scripts/install.sh →
+# native → database "docker"). Published on localhost only; xirc connects to
+# 127.0.0.1:${DB_PORT}. The Docker install uses the `db` service in
+# docker-compose.yaml instead.
+name: xirc-db
+services:
+  db:
+    image: mariadb:11
+    container_name: xirc-db
+    restart: unless-stopped
+    environment:
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      - MYSQL_DATABASE=xirc
+      - MYSQL_USER=xirc
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${DB_PORT:-3306}:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - db_data:/var/lib/mysql
+
+volumes:
+  db_data:

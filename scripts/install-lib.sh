@@ -108,9 +108,9 @@ rand_pw() { openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An
 # min. Compose version: depends_on.required (used in deploy/docker-compose.yaml) needs 2.20+.
 MIN_COMPOSE_VERSION=2.20.0
 
-docker_install() {
-    local a DIR
-    # ── prerequisites
+# ensure_docker — Docker with compose ≥ MIN_COMPOSE_VERSION, offering to install it.
+ensure_docker() {
+    local a
     if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
         say "Docker with the compose plugin is required."
         ask_yn "Install Docker now via the official script (get.docker.com)?" n a
@@ -130,6 +130,48 @@ docker_install() {
         [[ "$(printf '%s\n%s\n' "$MIN_COMPOSE_VERSION" "$compose_ver" | sort -V | head -1)" == "$MIN_COMPOSE_VERSION" ]] \
             || { say "! docker compose is still older than ${MIN_COMPOSE_VERSION}."; exit 1; }
     fi
+}
+
+# native_db_container dir — runs MariaDB in a container for a native install
+# (deploy/mariadb-compose.yaml in dir/mariadb, localhost only) and sets
+# DB_DSN. A re-run keeps the stored passwords: MariaDB only reads them when
+# it first initialises its volume.
+native_db_container() {
+    local d="$1/mariadb" i status="" DB_PORT MYSQL_ROOT_PASSWORD MYSQL_PASSWORD
+    ensure_docker
+    mkdir -p "$d"
+    if [[ -f "$d/.env" ]]; then
+        # shellcheck disable=SC1091
+        source "$d/.env"
+        say "Reusing the MariaDB container settings in $d/.env"
+    else
+        DB_PORT=3306
+        ss -ltn 2>/dev/null | grep -q '[:.]3306 ' && DB_PORT=3307
+        while true; do
+            ask "Port for the MariaDB container (localhost only)" "$DB_PORT" DB_PORT
+            [[ "$DB_PORT" =~ ^[0-9]+$ ]] && (( DB_PORT >= 1 && DB_PORT <= 65535 )) && break
+            echo "  Enter a port number between 1 and 65535." >&2
+        done
+        MYSQL_ROOT_PASSWORD="$(rand_pw)"; MYSQL_PASSWORD="$(rand_pw)"
+        ( umask 077; for k in DB_PORT MYSQL_ROOT_PASSWORD MYSQL_PASSWORD; do printf '%s=%s\n' "$k" "$(env_quote "${!k}")"; done > "$d/.env" )
+        say "Passwords generated and stored in $d/.env"
+    fi
+    install -m 0644 "$REPO_DIR/deploy/mariadb-compose.yaml" "$d/docker-compose.yaml"
+    say "Starting MariaDB (container xirc-db)…"
+    (cd "$d" && docker compose pull -q && docker compose up -d) || { say "! docker compose failed (see above)."; exit 1; }
+    for i in $(seq 1 45); do
+        status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' xirc-db 2>/dev/null || true)"
+        [[ "$status" == healthy ]] && break
+        sleep 2
+    done
+    [[ "$status" == healthy ]] || { say "! MariaDB did not become healthy (status: ${status:-unknown}); see: docker logs xirc-db"; exit 1; }
+    say "✓ MariaDB is running on 127.0.0.1:${DB_PORT}"
+    DB_DSN="$(build_dsn xirc "$MYSQL_PASSWORD" 127.0.0.1 "$DB_PORT" xirc)"
+}
+
+docker_install() {
+    local a DIR
+    ensure_docker
 
     ask "Install directory" "/opt/xirc" DIR
     local reuse=n
@@ -162,7 +204,7 @@ docker_install() {
         [[ -n "$TRUSTED_NETWORKS" ]] && ask "Role for those networks (admin / user)" "admin" TRUSTED_ROLE
 
         local db net=""
-        ask "Database (sqlite / bundled = MariaDB container / existing = your MariaDB/MySQL)" "sqlite" db
+        ask "Database (bundled = MariaDB container / sqlite / existing = your MariaDB/MySQL)" "bundled" db
         DB_DSN=""; MYSQL_ROOT_PASSWORD=""; MYSQL_PASSWORD=""; COMPOSE_PROFILES=""
         case "${db,,}" in
             b*) DB_DRIVER=mysql; COMPOSE_PROFILES=mariadb

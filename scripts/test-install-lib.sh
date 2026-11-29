@@ -41,6 +41,10 @@ if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
         docker compose --env-file "$tmp/$c.env" -f "$compose" config -q || { echo "FAIL compose config $c"; fail=1; }
     done
     docker compose --env-file "$tmp/container.env" -f "$compose" -f "$tmp/override.yaml" config -q || { echo "FAIL compose config container"; fail=1; }
+    printf "DB_PORT='3307'\nMYSQL_ROOT_PASSWORD='r'\nMYSQL_PASSWORD='pw'\n" >"$tmp/native-db.env"
+    docker compose --env-file "$tmp/native-db.env" -f ../deploy/mariadb-compose.yaml config | grep -q 'host_ip: 127.0.0.1' || { echo "FAIL native db: not localhost-only"; fail=1; }
+    docker compose --env-file "$tmp/native-db.env" -f ../deploy/mariadb-compose.yaml config | grep -q 'published: "3307"' || { echo "FAIL native db: port"; fail=1; }
+    docker compose --env-file ../deploy/.env.example -f "$compose" config | grep -q "XIRC_DATABASE_DSN: xirc:change-me@tcp(db:3306)/xirc" || { echo "FAIL .env.example: bundled DSN"; fail=1; }
     docker compose --env-file "$tmp/bundled.env" -f "$compose" config | grep -q "XIRC_DATABASE_DSN: xirc:pw@tcp(db:3306)/xirc" || { echo "FAIL bundled DSN not passed through"; fail=1; }
 else
     echo "skip: docker compose not installed"

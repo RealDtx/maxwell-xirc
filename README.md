@@ -33,7 +33,7 @@ configures nginx or Apache. Open the printed URL and log in.
 
 **Docker**
 ```bash
-cd deploy && cp .env.example .env   # set DOWNLOADS_DIR, MEDIA_DIR, PUID/PGID
+cd deploy && cp .env.example .env   # set DOWNLOADS_DIR, MEDIA_DIR, PUID/PGID, the two MYSQL_*PASSWORDs
 mkdir -p data && sudo chown 1000:1000 data   # your PUID:PGID
 docker compose up -d
 docker exec -it xirc xirc --create-admin <name>   # also resets a password
