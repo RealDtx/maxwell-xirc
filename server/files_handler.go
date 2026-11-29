@@ -22,7 +22,7 @@ import (
 type fileEntry struct {
 	Name     string    `json:"name"`
 	IsDir    bool      `json:"is_dir"`
-	Size     int64     `json:"size"` // files only
+	Size     int64     `json:"size"` // dirs: recursive sum of contained files
 	Modified time.Time `json:"modified"`
 	Items    int       `json:"items,omitempty"` // dirs only: number of visible entries
 }
@@ -68,6 +68,23 @@ func (s *Server) fileRoots() []string {
 func within(root, p string) bool {
 	rel, err := filepath.Rel(root, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// dirSize sums the sizes of all regular files below dir (hidden ones too:
+// they use space). Symlinks aren't followed; unreadable parts are skipped.
+// ponytail: walks the subtree on every listing; cache per dir+mtime if big
+// libraries make listings slow.
+func dirSize(dir string) int64 {
+	var total int64
+	filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
 
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +145,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			fe.Size = dirSize(filepath.Join(clean, e.Name()))
 		} else {
 			fe.Size = info.Size()
 		}

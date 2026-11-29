@@ -70,9 +70,9 @@ func TestFileManager(t *testing.T) {
 	}
 	exists := func(p string) bool { _, err := os.Lstat(filepath.Join(root, p)); return err == nil }
 
-	// Listing: folders first, hidden skipped, item counts, parent/root.
+	// Listing: folders first, hidden skipped, item counts, recursive dir size, parent/root.
 	code, l := list(filepath.Join(root, "Series"))
-	if code != 200 || l.Parent != root || l.Root != root || len(l.Entries) != 2 || !l.Entries[0].IsDir || l.Entries[0].Name != "Old" || l.Entries[0].Items != 1 {
+	if code != 200 || l.Parent != root || l.Root != root || len(l.Entries) != 2 || !l.Entries[0].IsDir || l.Entries[0].Name != "Old" || l.Entries[0].Items != 1 || l.Entries[1].Size != 1 {
 		t.Errorf("list Series = %d %+v", code, l)
 	}
 	code, l = list(filepath.Join(root, "Downloads"))

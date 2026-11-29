@@ -166,12 +166,12 @@
             <a x-show="me && me.via === 'network'" @click="authMode = 'login'">Log in</a>
         </nav>
 
-        <!-- Disk usage bar -->
-        <div>
+        <!-- Disk usage bar (click: usage breakdown) -->
+        <div @click="openUsage(); sidebarOpen = false" style="cursor:pointer;" title="Show what uses the space">
             <div class="disk-label"
                  x-text="diskStats.length > 0 ? 'Disk ' + Math.round(diskStats[0].used_pct) + '% · ' + (diskStats[0].total_gb - diskStats[0].free_gb).toFixed(0) + '/' + diskStats[0].total_gb.toFixed(0) + ' GB' : 'Disk'"></div>
             <div class="disk-bar"
-                 :title="diskStats.length > 0 ? diskStats[0].free_gb.toFixed(1) + ' GB free of ' + diskStats[0].total_gb.toFixed(1) + ' GB' : ''">
+                 :title="(diskStats.length > 0 ? diskStats[0].free_gb.toFixed(1) + ' GB free of ' + diskStats[0].total_gb.toFixed(1) + ' GB · ' : '') + 'click for usage breakdown'">
                 <div class="disk-bar-fill"
                      :class="diskStats.length > 0 && diskStats[0].used_pct >= 90 ? 'warn' : 'ok'"
                      :style="'width: ' + (diskStats.length > 0 ? Math.min(100, Math.round(diskStats[0].used_pct)) : 0) + '%'"></div>
@@ -2589,6 +2589,72 @@
 
     </main>
 </div>
+
+<!-- Disk Usage Modal -->
+<template x-if="usage">
+<div @keydown.escape.window="usage = null" @click.self="usage = null"
+     style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
+    <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:640px; max-width:94vw; max-height:85vh; display:flex; flex-direction:column; overflow:hidden;">
+        <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between;">
+            <span style="font-size:14px; font-weight:600;">Disk usage</span>
+            <span class="text-muted" style="font-size:12px; margin-left:auto; margin-right:12px;"
+                  x-show="diskStats.length > 0"
+                  x-text="diskStats.length > 0 ? diskStats[0].free_gb.toFixed(1) + ' GB free of ' + diskStats[0].total_gb.toFixed(1) + ' GB' : ''"></span>
+            <button @click="usage = null" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
+        </div>
+        <div style="padding:10px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm" :disabled="!usage.parent" @click="openUsage(usage.parent)">.. (up)</button>
+            <span style="font-family:monospace; font-size:12px; color:var(--text-secondary); word-break:break-all; flex:1;" x-text="usage.dir"></span>
+            <select x-show="usage.roots.length > 1" @change="openUsage($event.target.value)" style="font-size:12px;">
+                <template x-for="r in usage.roots" :key="r">
+                    <option :value="r" :selected="r === usage.root" x-text="r"></option>
+                </template>
+            </select>
+        </div>
+        <div x-show="usage.error" style="padding:16px; color:var(--danger); font-size:13px;" x-text="usage.error"></div>
+        <!-- display via :style, not x-show: x-show strips the inline display:flex -->
+        <div style="flex:1; overflow-y:auto; padding:16px; gap:20px; flex-wrap:wrap; align-items:flex-start;"
+             :style="{ display: usage.error ? 'none' : 'flex', opacity: usage.loading ? 0.5 : 1 }">
+            <div style="flex:0 0 200px; text-align:center;">
+                <div role="img" :aria-label="'Pie chart of space used in ' + usage.dir + ' (listed in the table)'"
+                     style="width:200px; height:200px; border-radius:50%;" :style="{ background: usagePieStyle(), cursor: usage.hover >= 0 && usageSlices().slices[usage.hover] && usageSlices().slices[usage.hover].entry && usageSlices().slices[usage.hover].entry.is_dir ? 'pointer' : 'default' }"
+                     @mousemove="usage.hover = usageSliceAt($event)" @mouseleave="usage.hover = -1"
+                     @click="usageOpenSlice(usageSlices().slices[usageSliceAt($event)])"></div>
+                <div style="margin-top:8px; font-size:12px; min-height:2.6em;">
+                    <template x-if="usage.hover >= 0 && usageSlices().slices[usage.hover]">
+                        <div>
+                            <div style="word-break:break-all;" x-text="usageSlices().slices[usage.hover].name"></div>
+                            <div class="text-muted" x-text="formatSize(usageSlices().slices[usage.hover].size) + ' · ' + usageSlices().slices[usage.hover].pct.toFixed(1) + '%'"></div>
+                        </div>
+                    </template>
+                    <template x-if="!(usage.hover >= 0 && usageSlices().slices[usage.hover])">
+                        <div class="text-muted" x-text="formatSize(usageSlices().total) + ' in this folder'"></div>
+                    </template>
+                </div>
+            </div>
+            <div style="flex:1; min-width:260px;">
+            <table style="width:100%; font-size:12px; border-collapse:collapse;">
+                <template x-if="!usage.loading && usageSlices().slices.length === 0">
+                    <tr><td class="text-muted" style="padding:6px 0;">Empty folder</td></tr>
+                </template>
+                <template x-for="(s, i) in usageSlices().slices" :key="s.name">
+                    <tr @mouseenter="usage.hover = i" @mouseleave="usage.hover = -1" @click="usageOpenSlice(s)"
+                        :style="{ background: usage.hover === i ? 'var(--bg-tertiary)' : '', cursor: s.entry && s.entry.is_dir ? 'pointer' : 'default' }"
+                        :title="s.entry && s.entry.is_dir ? 'Open folder' : ''">
+                        <td style="padding:4px 6px; width:14px;"><span style="display:inline-block; width:10px; height:10px; border-radius:2px;" :style="{ background: s.color }"></span></td>
+                        <td style="padding:4px 6px; word-break:break-all;">
+                            <span x-show="s.entry && s.entry.is_dir">📁 </span><span x-text="s.name"></span>
+                        </td>
+                        <td style="padding:4px 6px; text-align:right; white-space:nowrap;" x-text="formatSize(s.size)"></td>
+                        <td class="text-muted" style="padding:4px 6px; text-align:right; white-space:nowrap;" x-text="s.pct.toFixed(1) + '%'"></td>
+                    </tr>
+                </template>
+            </table>
+            </div>
+        </div>
+    </div>
+</div>
+</template>
 
 <!-- Directory Picker Modal -->
 <div @keydown.escape.window="cancelDirPicker()"

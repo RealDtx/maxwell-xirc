@@ -230,6 +230,7 @@ document.addEventListener('alpine:init', () => {
 
         // Dir picker
         dirPickerOpen: false,
+        usage: null, // disk usage modal: { dir, parent, root, entries, loading, error }
         dirPickerPath: '/',
         dirPickerEntries: [],
         dirPickerCallback: null,
@@ -1368,6 +1369,54 @@ document.addEventListener('alpine:init', () => {
             }
             // Sort by result count descending
             return Object.values(groups).sort(function(a, b) { return b.results.length - a.results.length; });
+        },
+
+        // Disk usage modal: pie of one folder's entries by size; folders drill down.
+        async openUsage(dir) {
+            this.usage = Object.assign({ entries: [], roots: [] }, this.usage, { loading: true, error: '' });
+            try {
+                var roots = this.usage.roots.length ? this.usage.roots : ((await api.fileRoots()).roots || []);
+                // Default: the outermost root (nested roots are inside it).
+                if (!dir) dir = roots.slice().sort((a, b) => a.length - b.length)[0];
+                if (!dir) throw new Error('No destination folders configured');
+                var res = await api.listFiles(dir);
+                this.usage = { roots: roots, dir: res.dir, parent: res.parent, root: res.root,
+                    entries: res.entries.filter(e => e.size > 0).sort((a, b) => b.size - a.size),
+                    loading: false, error: '', hover: -1 };
+            } catch (e) {
+                this.usage = Object.assign({}, this.usage, { loading: false, error: e.message || String(e) });
+            }
+        },
+
+        // Top 7 entries keep a fixed hue each; the rest fold into a gray "Other".
+        usageSlices() {
+            var colors = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
+            var es = (this.usage && this.usage.entries) || [];
+            var total = es.reduce((n, e) => n + e.size, 0);
+            var slices = es.slice(0, 7).map((e, i) => ({ entry: e, name: e.name, size: e.size, color: colors[i] }));
+            var rest = es.slice(7).reduce((n, e) => n + e.size, 0);
+            if (rest > 0) slices.push({ name: 'Other (' + (es.length - 7) + ' items)', size: rest, color: '#8a8a9a' });
+            var at = 0;
+            slices.forEach(s => { s.pct = total ? s.size / total * 100 : 0; s.from = at; at += s.pct; });
+            return { total: total, slices: slices };
+        },
+
+        // Slice under the pointer: angle from 12 o'clock, clockwise, as a percentage.
+        usageSliceAt(ev) {
+            var r = ev.currentTarget.getBoundingClientRect();
+            var x = ev.clientX - r.left - r.width / 2, y = ev.clientY - r.top - r.height / 2;
+            if (x * x + y * y > (r.width / 2) * (r.width / 2)) return -1;
+            var pct = ((Math.atan2(x, -y) * 180 / Math.PI + 360) % 360) / 3.6;
+            return this.usageSlices().slices.findIndex(s => pct >= s.from && pct < s.from + s.pct);
+        },
+
+        usageOpenSlice(s) {
+            if (s && s.entry && s.entry.is_dir) this.openUsage(this.fmJoin(this.usage.dir, s.entry.name));
+        },
+
+        usagePieStyle() {
+            var stops = this.usageSlices().slices.map(s => s.color + ' ' + s.from + '% ' + (s.from + s.pct) + '%');
+            return 'conic-gradient(' + (stops.length ? stops.join(', ') : 'var(--border) 0 100%') + ')';
         },
 
         async loadDiskStats() {
@@ -2647,8 +2696,9 @@ document.addEventListener('alpine:init', () => {
         fmSortIndicator(col) { return this._sortArrow(this.fileManagerSort, col); },
 
         fmSizeLabel(entry) {
-            if (entry.is_dir) return (entry.items || 0) + ' item' + (entry.items === 1 ? '' : 's');
-            return formatSize(entry.size || 0);
+            var size = formatSize(entry.size || 0);
+            if (entry.is_dir) return size + ' · ' + (entry.items || 0) + ' item' + (entry.items === 1 ? '' : 's');
+            return size;
         },
 
         // Filtered + sorted rows, folders always first.
@@ -2661,8 +2711,8 @@ document.addEventListener('alpine:init', () => {
                 if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
                 var av, bv;
                 if (col === 'size') {
-                    av = a.is_dir ? (a.items || 0) : (a.size || 0);
-                    bv = b.is_dir ? (b.items || 0) : (b.size || 0);
+                    av = a.size || 0;
+                    bv = b.size || 0;
                 } else if (col === 'modified') {
                     av = a.modified || '';
                     bv = b.modified || '';
