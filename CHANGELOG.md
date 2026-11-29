@@ -2,6 +2,16 @@
 
 Notable changes per release. Older releases: see the GitHub release pages.
 
+## [v0.14.0-beta] - 2026-11-29
+
+### Added
+- **Folder sizes** in the file manager: each folder shows the total size of everything inside it next to its item count, and sorting by size now sorts folders too.
+- **Disk usage breakdown**: click the disk bar in the sidebar for a pie chart and table of what takes up the space in a folder — the 7 largest entries plus "Other". Click a folder to drill in, ".. (up)" to go back; a dropdown switches between destination roots.
+- **Native install with MariaDB in a container**: `scripts/install.sh` → native → database `docker` starts MariaDB (`deploy/mariadb-compose.yaml`, localhost only, generated passwords) and points xirc at it. All combinations are now covered: native or Docker xirc, each with SQLite, a MariaDB container, or your own MariaDB/MySQL.
+
+### Changed
+- **Docker: bundled MariaDB is the default** — `deploy/.env.example` and the installer (`scripts/install.sh` → docker) now start the `mariadb` profile; SQLite stays available (`COMPOSE_PROFILES=`, `DB_DRIVER=sqlite`). Existing installs keep their database: the compose file's fallbacks are unchanged and an existing `.env` is reused as is.
+
 ## [v0.13.3-beta] - 2026-11-04
 
 ### Fixed
