@@ -2,6 +2,15 @@
 
 Notable changes per release. Older releases: see the GitHub release pages.
 
+## [v0.14.1-beta] - 2026-12-14
+
+### Security
+- **Alpine.js 3.17.5 → 3.17.6** (web UI): upstream fixes for attribute-value injection in `x-bind` objects and a hardened CSP expression evaluator. The UI does not use the CSP build, so no known exposure, but the update is recommended upstream.
+- **Subresource Integrity** for the two scripts the UI loads from jsDelivr (`marked`, `alpinejs`): the browser now refuses them if the served bytes ever differ from the pinned, verified files.
+
+### Changed
+- Built with Go 1.27.5, which includes upstream security fixes for `net/http`, `encoding/json` and `mime/multipart`.
+
 ## [v0.14.0-beta] - 2026-11-29
 
 ### Added
