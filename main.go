@@ -29,7 +29,6 @@ import (
 	ircpkg "github.com/RealDtx/maxwell-irc/irc"
 	"github.com/RealDtx/maxwell-irc/library"
 	"github.com/RealDtx/maxwell-irc/maintenance"
-	"github.com/RealDtx/maxwell-irc/notify"
 	"github.com/RealDtx/maxwell-irc/parser"
 	"github.com/RealDtx/maxwell-irc/queue"
 	"github.com/RealDtx/maxwell-irc/server"
@@ -307,8 +306,6 @@ func main() {
 	}
 
 	bus := ircpkg.NewEventBus()
-	browserNotifier := notify.NewBrowserNotifier(bus)
-	_ = browserNotifier // Used by engine for explicit notifications
 
 	errBuf := ircpkg.NewErrorBuffer(bus, 200)
 	errBuf.Start()

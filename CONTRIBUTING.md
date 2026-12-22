@@ -6,7 +6,7 @@ Thank you for your interest in contributing! This document outlines how to get s
 
 ### Prerequisites
 
-- Go 1.26+ (https://golang.org/dl/)
+- Go 1.27+ (https://golang.org/dl/)
 - Make
 - SQLite3 (or MySQL 8.0+ for optional database support)
 
@@ -20,7 +20,7 @@ cd maxwell-irc
 make build
 ```
 
-The binary will be placed in `./bin/maxwell-irc`.
+The binary will be placed in `./maxwell-irc`.
 
 ### Running tests
 
