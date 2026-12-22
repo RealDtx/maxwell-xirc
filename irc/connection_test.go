@@ -448,7 +448,7 @@ type lineRecorder struct {
 }
 
 func (l *lineRecorder) SendLine(s string) { l.lines = append(l.lines, s) }
-func (l *lineRecorder) Nick() string     { return "me" }
+func (l *lineRecorder) Nick() string      { return "me" }
 
 func TestSendRaw_SendsEchoesAndMasks(t *testing.T) {
 	bus := NewEventBus()

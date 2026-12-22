@@ -105,12 +105,12 @@ func TestParseSize_SingleLetterSuffixes(t *testing.T) {
 		in   string
 		want int64
 	}{
-		{"1.4G", 1503238553},                // 1.4 * (1<<30)
+		{"1.4G", 1503238553}, // 1.4 * (1<<30)
 		{"700M", 700 * (1 << 20)},
 		{"2T", 2 * (1 << 40)},
 		{"512K", 512 * (1 << 10)},
-		{"1.4g", 1503238553},                // 1.4 * (1<<30)
-		{"1GB", 1 << 30}, // two-letter form still works
+		{"1.4g", 1503238553}, // 1.4 * (1<<30)
+		{"1GB", 1 << 30},     // two-letter form still works
 	}
 	for _, c := range cases {
 		got, err := ParseSize(c.in)

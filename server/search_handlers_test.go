@@ -340,8 +340,8 @@ func TestImportPatterns(t *testing.T) {
 			wantSkipped:  1,
 		},
 		{
-			name: "invalid regex returns 400",
-			body: `{"patterns":[{"name":"bad","regex":"(unclosed"}]}`,
+			name:           "invalid regex returns 400",
+			body:           `{"patterns":[{"name":"bad","regex":"(unclosed"}]}`,
 			wantStatus:     http.StatusBadRequest,
 			wantErrContain: "invalid regex",
 		},
@@ -364,8 +364,8 @@ func TestImportPatterns(t *testing.T) {
 			wantErrContain: "name required",
 		},
 		{
-			name: "missing field_mapping defaults to {}",
-			body: `{"patterns":[{"name":"nomap","regex":"#(\\d+)"}]}`,
+			name:         "missing field_mapping defaults to {}",
+			body:         `{"patterns":[{"name":"nomap","regex":"#(\\d+)"}]}`,
 			wantStatus:   http.StatusOK,
 			wantImported: 1,
 			wantSkipped:  0,

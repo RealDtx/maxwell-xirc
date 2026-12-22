@@ -510,7 +510,7 @@ func (s *Server) handleLearnPattern(w http.ResponseWriter, r *http.Request) {
 		Annotations []parser.Annotation `json:"annotations"`
 		Name        string              `json:"name"`
 		Preview     bool                `json:"preview"`
-		Since       *int64              `json:"since"`    // Unix ms timestamp; defaults to 1 hour ago
+		Since       *int64              `json:"since"`     // Unix ms timestamp; defaults to 1 hour ago
 		ServerID    *int64              `json:"server_id"` // nil = global pattern
 		Channel     string              `json:"channel"`
 	}
