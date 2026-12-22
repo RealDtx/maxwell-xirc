@@ -245,9 +245,7 @@ func (e *Engine) expirePendingRequests() {
 		e.withdrawRequest(pending)
 		msg := fmt.Sprintf("no response from bot %s within %s", pending.BotNick, pendingRequestTimeout)
 		log.Printf("expiring pending XDCC request for download %d: %s", pending.DownloadID, msg)
-		if err := e.queue.MarkFailed(pending.DownloadID, msg); err != nil {
-			log.Printf("failed to mark download %d failed: %v", pending.DownloadID, err)
-		}
+		e.failDownload(pending.DownloadID, msg)
 		e.bus.Publish(irc.Event{
 			Type:     irc.EventNotification,
 			ServerID: pending.ServerID,
@@ -411,9 +409,8 @@ func (e *Engine) sslFallback(p *PendingRequest, reason string) {
 
 	if require {
 		msg := fmt.Sprintf("Bot %s doesn't support SSL transfers and this realm requires SSL (%s)", p.BotNick, reason)
-		e.queue.MarkFailed(p.DownloadID, msg)
 		e.withdrawRequest(p)
-		e.TryDispatchQueued()
+		e.failDownload(p.DownloadID, msg)
 		return
 	}
 	log.Printf("download %d: no SSL from %s (%s), requesting plain DCC", p.DownloadID, p.BotNick, reason)
@@ -576,8 +573,7 @@ func (e *Engine) handleMessage(ev irc.Event) {
 	// We asked for SSL but the bot offers plain DCC: it can't do SSL.
 	if !offer.SSL && pending.SSLMode == "require" {
 		e.cancelAtBot(pending.ServerID, ev.Nick)
-		e.queue.MarkFailed(pending.DownloadID, fmt.Sprintf("Bot %s offered an unencrypted transfer; this realm requires SSL", ev.Nick))
-		e.TryDispatchQueued()
+		e.failDownload(pending.DownloadID, fmt.Sprintf("Bot %s offered an unencrypted transfer; this realm requires SSL", ev.Nick))
 		return
 	}
 	if !offer.SSL && pending.SSLAsked {
@@ -726,15 +722,15 @@ func (e *Engine) handleMessage(ev irc.Event) {
 
 	// Check disk space
 	st, _ := e.runtime()
-	destDir := st.DownloadsDir // File router will move it later
 	if err := os.MkdirAll(st.TempDir, 0755); err != nil {
-		e.queue.MarkFailed(dl.ID, "failed to create temp dir: "+err.Error())
+		e.cancelAtBot(dl.ServerID, ev.Nick)
+		e.failDownload(dl.ID, "failed to create temp dir: "+err.Error())
 		return
 	}
 
-	if err := dcc.CheckDiskSpace(destDir, offer.Size, st.MinFreeSpace); err != nil {
+	if err := checkSpace(st.TempDir, st.DownloadsDir, offer.Size, st.MinFreeSpace); err != nil {
 		e.cancelAtBot(dl.ServerID, ev.Nick)
-		e.queue.MarkFailed(dl.ID, err.Error())
+		e.failDownload(dl.ID, err.Error())
 		e.bus.Publish(irc.Event{
 			Type: irc.EventNotification,
 			Data: map[string]string{
@@ -768,14 +764,26 @@ func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer,
 			e.transferMu.Unlock()
 			log.Printf("download %d: %v", dl.ID, err)
 			e.cancelAtBot(dl.ServerID, bot)
-			e.queue.MarkFailed(dl.ID, err.Error())
-			e.TryDispatchQueued()
+			e.failDownload(dl.ID, err.Error())
 			return
 		}
 		listener = l
 	}
 
 	e.runTransfer(dl.ID, offer, destPath, listener)
+}
+
+// checkSpace checks temp_dir, where the data is written, and downloads_dir
+// too when it is on another filesystem and so receives a copy.
+func checkSpace(tempDir, downloadsDir string, size int64, minFree string) error {
+	if err := dcc.CheckDiskSpace(tempDir, size, minFree); err != nil {
+		return err
+	}
+	var temp, dl syscall.Stat_t
+	if syscall.Stat(tempDir, &temp) == nil && syscall.Stat(downloadsDir, &dl) == nil && temp.Dev == dl.Dev {
+		return nil
+	}
+	return dcc.CheckDiskSpace(downloadsDir, size, minFree)
 }
 
 // uniqueDestPathLocked returns a unique destination path for filename under
@@ -838,15 +846,12 @@ func (e *Engine) failRefused(serverID int64, bot, reason string) {
 	}
 	msg := fmt.Sprintf("Server refused message to %s: %s", bot, reason)
 	log.Printf("download %d: %s", pending.DownloadID, msg)
-	if err := e.queue.MarkFailed(pending.DownloadID, msg); err != nil {
-		log.Printf("failed to mark download %d failed: %v", pending.DownloadID, err)
-	}
+	e.failDownload(pending.DownloadID, msg)
 	e.bus.Publish(irc.Event{
 		Type:     irc.EventNotification,
 		ServerID: serverID,
 		Data:     map[string]string{"severity": "warning", "message": msg, "download_id": fmt.Sprintf("%d", pending.DownloadID)},
 	})
-	e.TryDispatchQueued()
 }
 
 // answerPassive opens a listener in the passive port range and tells the bot
@@ -1316,7 +1321,7 @@ func (e *Engine) checkBotHintMessage(serverID int64, botNick, message string) {
 		if pending == nil {
 			return
 		}
-		e.queue.MarkFailed(pending.DownloadID, fmt.Sprintf("Bot %s: %s", botNick, message))
+		e.failDownload(pending.DownloadID, fmt.Sprintf("Bot %s: %s", botNick, message))
 		if dl, err := e.store.GetDownload(pending.DownloadID); err == nil && dl.PackNumber > 0 {
 			if err := e.store.EvictStaleIndexedFiles(dl.ServerID, botNick, dl.PackNumber, ""); err != nil {
 				log.Printf("failed to evict stale index entry for %s pack %d: %v", botNick, dl.PackNumber, err)
