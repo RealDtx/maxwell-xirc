@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/RealDtx/maxwell-irc/irc"
 )
 
 func (s *Server) handleIRCStatus(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +83,11 @@ func (s *Server) handleIRCSendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	// Raw commands are admin-only; don't let this route reach services either.
+	if p := principalFrom(r.Context()); p != nil && !p.IsAdmin() && irc.IsService(req.Target) {
+		writeError(w, http.StatusForbidden, "admin only")
 		return
 	}
 

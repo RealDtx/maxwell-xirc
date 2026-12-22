@@ -510,6 +510,18 @@ func (c *Connection) RegisterNick(password, email string) error {
 	return nil
 }
 
+// IsService reports whether a message target (or any entry of a comma list) is
+// a network service, whose messages can carry passwords and account commands.
+// ponytail: "…Serv" or nick@server; add other names (Q, X) if a network needs them.
+func IsService(target string) bool {
+	for _, t := range strings.Split(target, ",") {
+		if strings.HasSuffix(strings.ToLower(t), "serv") || strings.Contains(t, "@") {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Connection) SendMessage(target, message string) error {
 	c.mu.RLock()
 	client := c.client
@@ -519,10 +531,14 @@ func (c *Connection) SendMessage(target, message string) error {
 		log.Printf("WARNING: SendMessage called but client is nil for server %d target=%s", c.server.ID, target)
 		return fmt.Errorf("not connected to server %d", c.server.ID)
 	}
-	if HasLineBreak(target, message) {
-		return fmt.Errorf("target/message must not contain line breaks")
+	if HasLineBreak(target, message) || strings.Contains(target, " ") {
+		return fmt.Errorf("target/message must not contain line breaks, nor the target spaces")
 	}
-	debug.Debugf("irc: SendMessage target=%s msg=%.50q", target, message)
+	shown := message // what may be logged and echoed
+	if IsService(target) {
+		shown = maskSecrets(message)
+	}
+	debug.Debugf("irc: SendMessage target=%s msg=%.50q", target, shown)
 	client.Privmsg(target, message)
 	// Echo own sent message into the bus so the MessageBuffer captures it.
 	// IRC servers don't echo our own PRIVMSGs back, so without this the
@@ -535,7 +551,7 @@ func (c *Connection) SendMessage(target, message string) error {
 		Timestamp: time.Now().Format(time.RFC3339Nano),
 		Data: map[string]string{
 			"type":    "privmsg",
-			"message": message,
+			"message": shown,
 		},
 	})
 	return nil
@@ -688,7 +704,7 @@ func (c *Connection) xdcc(botNick, msg string) error {
 		return fmt.Errorf("not connected to %s", c.server.Name)
 	}
 
-	if HasLineBreak(botNick) {
+	if HasLineBreak(botNick) || strings.Contains(botNick, " ") {
 		return fmt.Errorf("invalid bot nick %q", botNick)
 	}
 	client.Privmsg(botNick, msg)
