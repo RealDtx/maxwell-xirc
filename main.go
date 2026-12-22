@@ -395,17 +395,21 @@ func main() {
 
 	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
 	httpServer := &http.Server{
-		Addr:    addr,
-		Handler: srv.Handler(),
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		log.Println("shutting down...")
 		close(capStop)
-		p.Stop() // before httpServer.Close: main exits once ListenAndServe returns
+		p.Stop()
 		httpServer.Close()
 		disc.Stop()
 		ircMgr.Shutdown()
@@ -417,5 +421,11 @@ func main() {
 	log.Printf("maxwell-irc starting on %s", addr)
 	if err := httpServer.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
+	}
+	// Closed by the signal handler: wait for it, but never hang on exit.
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		log.Println("shutdown timed out")
 	}
 }

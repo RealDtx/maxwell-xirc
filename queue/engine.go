@@ -194,6 +194,7 @@ func (e *Engine) Start() {
 	if err := e.queue.RequeueInterrupted(); err != nil {
 		log.Printf("warning: failed to requeue interrupted downloads: %v", err)
 	}
+	e.wg.Add(1)                                      // the loop starts transfers: Stop must not return while it runs
 	e.eventCh = e.bus.Subscribe(irc.EventIRCMessage) // it must not lose offers to progress events
 	go e.loop()
 }
@@ -201,6 +202,13 @@ func (e *Engine) Start() {
 func (e *Engine) Stop() {
 	close(e.stopCh)
 	e.bus.Unsubscribe(e.eventCh)
+	// Interrupted rows stay "downloading"; RequeueInterrupted picks them up.
+	// A transfer not registered yet sees stopCh closed in runTransfer.
+	e.transferMu.Lock()
+	for _, tr := range e.activeTransfers {
+		tr.Cancel()
+	}
+	e.transferMu.Unlock()
 	e.wg.Wait()
 }
 
@@ -503,6 +511,7 @@ func (e *Engine) TryDispatchQueued() {
 }
 
 func (e *Engine) loop() {
+	defer e.wg.Done()
 	sweep := time.NewTicker(time.Minute)
 	defer sweep.Stop()
 	for {
@@ -892,6 +901,12 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	// the status first, so it is visible here.
 	if dl, err := e.store.GetDownload(downloadID); err == nil && dl.Status == "cancelled" {
 		tr.Cancel()
+	}
+	// The same for Stop, which closes stopCh before cancelling the others.
+	select {
+	case <-e.stopCh:
+		tr.Cancel()
+	default:
 	}
 	defer func() {
 		e.transferMu.Lock()

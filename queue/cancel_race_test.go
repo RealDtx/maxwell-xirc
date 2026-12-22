@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -100,6 +101,9 @@ func newRaceRig(t *testing.T) *raceRig {
 		time.Sleep(5 * time.Millisecond)
 	}
 	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "dl"), 0755); err != nil { // the disk check needs it
+		t.Fatal(err)
+	}
 	r.e = NewEngine(r.store, bus, mgr, &config.StorageConfig{DownloadsDir: filepath.Join(root, "dl"), TempDir: root, MinFreeSpace: "1MB"}, 2)
 	r.store.SetBotSSL(srv.ID, "Bot", false)
 	r.events = bus.Subscribe()
