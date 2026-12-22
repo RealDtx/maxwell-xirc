@@ -172,6 +172,7 @@ func (s *Server) applySettings(e config.Editable) (warnings, errs []string, err 
 	if s.engine != nil {
 		s.engine.SetRuntime(e.Storage.DownloadsDir, e.Storage.TempDir, e.Storage.MinFreeSpace, e.Downloads.MaxConcurrent)
 		s.engine.SetMismatchPolicy(e.Downloads.OnMismatch)
+		s.engine.SetConflictPolicy(e.Downloads.OnConflict)
 		s.engine.SetPassive(e.Downloads.PassivePorts, e.Downloads.PublicIP)
 	}
 	if s.discovery != nil {
@@ -287,6 +288,11 @@ func validateSettings(cur, e config.Editable) []string {
 	}
 	if p := e.Downloads.OnMismatch; p != "delete" && p != "keep" {
 		errs = append(errs, "downloads.on_mismatch must be delete or keep")
+	}
+	switch e.Downloads.OnConflict {
+	case "ask", "keep_both", "overwrite":
+	default:
+		errs = append(errs, "downloads.on_conflict must be ask, keep_both or overwrite")
 	}
 	if _, _, err := dcc.ParsePortRange(e.Downloads.PassivePorts); err != nil {
 		errs = append(errs, "downloads.passive_ports: "+err.Error())

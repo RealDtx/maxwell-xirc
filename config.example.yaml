@@ -20,6 +20,9 @@ downloads:
   # Bot sent a different file than the pack list promised (pack swapped):
   # delete = do not download it, keep = download into downloads_dir unsorted.
   on_mismatch: delete
+  # A finished file's name is already taken in its folder: ask (wait for a
+  # decision in the UI), keep_both (save as "name (1).ext") or overwrite.
+  on_conflict: ask
   # Passive (reverse) DCC: some bots offer port 0 and connect to us instead.
   # Forward this TCP range on your router (and publish it in Docker). Empty = off.
   # passive_ports: 50000-50010

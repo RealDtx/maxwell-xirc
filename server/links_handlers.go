@@ -98,7 +98,7 @@ func duplicateStatus(dls []db.Download, serverID int64, l links.Link) string {
 		sameFile := l.Name != "" && strings.EqualFold(d.Filename, l.Name)
 		samePack := strings.EqualFold(d.BotNick, l.Bot) && d.PackNumber == l.Pack
 		switch d.Status {
-		case "queued", "downloading", "processing":
+		case "queued", "downloading", "processing", "conflict":
 			if sameFile || samePack {
 				return "already queued"
 			}

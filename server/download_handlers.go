@@ -147,6 +147,83 @@ func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 }
 
+// handleResolveDownload decides what happens to a finished file whose name is
+// already taken ("conflict"). Overwriting deletes a file, and remember changes
+// a setting: both are for admins only.
+func (s *Server) handleResolveDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		DownloadID int64  `json:"download_id"`
+		Action     string `json:"action"`
+		Remember   bool   `json:"remember"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DownloadID == 0 {
+		writeError(w, http.StatusBadRequest, "download_id is required")
+		return
+	}
+	if req.Action != "overwrite" && req.Action != "keep_both" {
+		writeError(w, http.StatusBadRequest, "action must be overwrite or keep_both")
+		return
+	}
+	if p := principalFrom(r.Context()); p != nil && !p.IsAdmin() && (req.Action == "overwrite" || req.Remember) {
+		writeError(w, http.StatusForbidden, "admin only")
+		return
+	}
+	if s.engine == nil {
+		writeError(w, http.StatusInternalServerError, "download engine not initialized")
+		return
+	}
+	dl, err := s.store.GetDownload(req.DownloadID)
+	if err != nil || dl == nil {
+		writeError(w, http.StatusNotFound, "download not found")
+		return
+	}
+	if dl.Status != "conflict" {
+		writeError(w, http.StatusConflict, "download is not waiting for a decision")
+		return
+	}
+	// The setting is saved first: if that fails, no file is moved.
+	if req.Remember && !s.rememberConflictChoice(w, req.Action) {
+		return
+	}
+	switch err := s.engine.ResolveConflict(req.DownloadID, req.Action); {
+	case errors.Is(err, queue.ErrStatus):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, queue.ErrStopping):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "processing"})
+	}
+}
+
+// rememberConflictChoice saves action as downloads.on_conflict, like
+// PUT /api/settings. On failure it writes the error response and returns false.
+func (s *Server) rememberConflictChoice(w http.ResponseWriter, action string) bool {
+	if s.settings.cfg == nil {
+		writeError(w, http.StatusInternalServerError, "settings not initialized")
+		return false
+	}
+	s.settings.mu.Lock()
+	defer s.settings.mu.Unlock()
+	e := s.settings.cfg.Editable()
+	e.Downloads.OnConflict = action
+	_, errs, err := s.applySettings(e)
+	if len(errs) > 0 {
+		writeError(w, http.StatusBadRequest, strings.Join(errs, "; "))
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save settings: "+err.Error())
+		return false
+	}
+	return true
+}
+
 // handleDownloadQueueStatus sends XDCC QUEUE to the download's bot; the
 // bot's notice reaches the UI over the WebSocket like any other message.
 func (s *Server) handleDownloadQueueStatus(w http.ResponseWriter, r *http.Request) {

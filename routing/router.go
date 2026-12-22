@@ -11,19 +11,34 @@ import (
 	"syscall"
 )
 
-// MoveFile moves a file from srcPath to destDir, creating destDir if needed.
-// Returns the final path. Tries rename first (fast, same filesystem),
-// falls back to copy+delete for cross-filesystem moves.
-// On a cross-filesystem move where the copy succeeds but source removal fails,
-// the returned path will be non-empty (the destination file is valid) alongside
-// the non-nil error. Callers should treat the destination as valid in this case.
+// MoveFile moves srcPath into destDir under its own name, never replacing a
+// file. See Move.
 func MoveFile(srcPath, destDir string) (string, error) {
+	return Move(srcPath, destDir, filepath.Base(srcPath), false)
+}
+
+// Move moves srcPath to destDir/name, creating destDir if needed, and returns
+// the final path. With overwrite a file of that name is replaced (never a
+// directory); without it the new one is saved as "stem (n)ext". Rename first,
+// copy+delete across filesystems. Also when it fails, the destination holds
+// either the old file or the complete new one.
+// If the copy succeeds but the source can't be removed, the path is returned
+// together with the error: the destination is valid.
+func Move(srcPath, destDir, name string, overwrite bool) (string, error) {
+	if name != filepath.Base(name) || name == "." || name == ".." || name == "/" {
+		return "", fmt.Errorf("invalid file name %q", name)
+	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return "", fmt.Errorf("creating destination dir: %w", err)
 	}
 
-	filename := filepath.Base(srcPath)
-	destPath, err := freePath(destDir, filename)
+	destPath := filepath.Join(destDir, name)
+	var err error
+	if overwrite {
+		err = replaceable(srcPath, destPath)
+	} else {
+		destPath, err = freePath(destDir, name)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -53,6 +68,27 @@ func MoveFile(srcPath, destDir string) (string, error) {
 		return destPath, fmt.Errorf("removing source after copy: %w", err)
 	}
 	return destPath, nil
+}
+
+// replaceable returns why dst must not be overwritten with src, if it mustn't.
+func replaceable(src, dst string) error {
+	old, err := os.Stat(dst) // follows links: a link to a directory counts
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if old.IsDir() {
+		return fmt.Errorf("%s is a directory", dst)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(info, old) {
+		return fmt.Errorf("%s and %s are the same file", src, dst)
+	}
+	return nil
 }
 
 // freePath returns dir/name, or dir/"stem (n)ext" when that name is taken, so
@@ -104,21 +140,52 @@ func ListSubdirs(root string, depth int) []string {
 	return out
 }
 
-func copyFile(src, dst string) error {
+// copyFile copies src to dst through a hidden temporary file beside dst, so
+// dst stays as it was until the complete copy takes its place.
+// ponytail: a crash mid-copy leaves the ".xirc-*.part" file behind.
+func copyFile(src, dst string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-
-	out, err := os.Create(dst)
+	info, err := in.Stat()
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(dst) // best-effort cleanup of partial write
+
+	dir := filepath.Dir(dst)
+	out, err := os.CreateTemp(dir, ".xirc-*.part")
+	if err != nil {
 		return err
 	}
-	return out.Close()
+	defer func() {
+		if err != nil {
+			out.Close()
+			os.Remove(out.Name())
+		}
+	}()
+	if _, err = io.Copy(out, in); err != nil {
+		return err
+	}
+	// CreateTemp makes private files; keep the source's mode. Best effort:
+	// some network mounts refuse chmod.
+	if chmodErr := out.Chmod(info.Mode().Perm()); chmodErr != nil {
+		log.Printf("copying %q: %v", src, chmodErr)
+	}
+	if err = out.Sync(); err != nil {
+		return err
+	}
+	if err = out.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(out.Name(), dst); err != nil {
+		return err
+	}
+	// Make the rename durable before the caller removes the source (best effort).
+	if d, dirErr := os.Open(dir); dirErr == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
 }

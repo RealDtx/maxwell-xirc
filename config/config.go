@@ -42,6 +42,10 @@ type DownloadsConfig struct {
 	// the pack list promised: "delete" (don't download it) | "keep" (download,
 	// leave it in downloads_dir unsorted).
 	OnMismatch string `yaml:"on_mismatch" json:"on_mismatch"`
+	// OnConflict decides what happens when a finished file's name is already
+	// taken where it goes: "ask" | "keep_both" (save as "name (1).ext") |
+	// "overwrite".
+	OnConflict string `yaml:"on_conflict" json:"on_conflict"`
 	// PassivePorts enables passive (reverse) DCC: when a bot offers port 0 we
 	// listen on a port from this range ("50000-50010" or "50000") and the bot
 	// connects to us. The range must be forwarded on the router. Empty = off.
@@ -193,6 +197,7 @@ func defaults() Config {
 		Downloads: DownloadsConfig{
 			MaxConcurrent: 3,
 			OnMismatch:    "delete",
+			OnConflict:    "ask",
 		},
 		Maintenance: MaintenanceConfig{
 			SearchResultRetentionDays: 14,

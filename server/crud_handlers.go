@@ -220,6 +220,19 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid id")
 		return
 	}
+	// Deleting a server deletes its downloads: one waiting for a decision would
+	// leave its file stranded in temp_dir.
+	waiting, err := s.store.GetDownloads("conflict")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, d := range waiting {
+		if d.ServerID == id {
+			writeError(w, http.StatusConflict, "downloads of this server are waiting because a file exists; decide or cancel them first")
+			return
+		}
+	}
 	if err := s.store.DeleteServer(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

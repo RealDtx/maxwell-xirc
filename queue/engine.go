@@ -70,13 +70,15 @@ type Engine struct {
 	pendingByBot    map[string]*PendingRequest // key: "serverID:botNick"
 	maxConcurrent   int
 	keepMismatch    bool       // downloads.on_mismatch == "keep"
+	conflictPolicy  string     // downloads.on_conflict
 	passivePorts    string     // downloads.passive_ports; "" = passive DCC off
 	publicIP        string     // downloads.public_ip; "" = auto-detect
 	pumpMu          sync.Mutex // serializes TryDispatchQueued
+	placeMu         sync.Mutex // see moveFinished
 	transferMu      sync.Mutex
 	activeTransfers map[int64]*dcc.Transfer
-	activeDestPaths map[string]bool // base filenames currently being transferred
-	cancels         map[int64]int   // Cancel calls per download, see cancelCount
+	activeDestPaths map[string]int // base filenames of temp files in use, counted
+	cancels         map[int64]int  // Cancel calls per download, see cancelCount
 }
 
 func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCfg *config.StorageConfig, maxConcurrent int) *Engine {
@@ -89,7 +91,7 @@ func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCf
 		stopCh:          make(chan struct{}),
 		pendingByBot:    make(map[string]*PendingRequest),
 		activeTransfers: make(map[int64]*dcc.Transfer),
-		activeDestPaths: make(map[string]bool),
+		activeDestPaths: make(map[string]int),
 		cancels:         make(map[int64]int),
 	}
 	if storageCfg != nil {
@@ -140,7 +142,7 @@ func (e *Engine) SetPassive(ports, publicIP string) {
 // cancel (ErrStatus) touches neither the bot nor the transfer.
 func (e *Engine) Cancel(downloadID int64) error {
 	e.pumpMu.Lock()
-	was, err := e.queue.cancel(downloadID)
+	was, waiting, err := e.queue.cancel(downloadID)
 	var pending *PendingRequest
 	if err == nil {
 		pending = e.takePending(downloadID)
@@ -149,6 +151,11 @@ func (e *Engine) Cancel(downloadID int64) error {
 	if err != nil {
 		return err
 	}
+	if waiting != "" { // discard the file that was waiting for a decision
+		if err := os.Remove(waiting); err != nil && !os.IsNotExist(err) {
+			log.Printf("download %d: removing %s: %v", downloadID, waiting, err)
+		}
+	}
 
 	e.transferMu.Lock()
 	e.cancels[downloadID]++
@@ -156,7 +163,9 @@ func (e *Engine) Cancel(downloadID int64) error {
 	e.transferMu.Unlock()
 	if pending != nil {
 		e.withdrawRequest(pending)
-	} else if was == "downloading" || tr != nil {
+	} else if was == "downloading" || (tr != nil && was != "conflict") {
+		// (A waiting download's transfer is over, even if not unregistered
+		// yet: the bot may be sending us the next pack by now.)
 		// The bot already offered the file: XDCC REMOVE no longer applies,
 		// and without XDCC CANCEL it holds the offer open until its own
 		// 180 s timeout ("You already requested that pack" meanwhile).
@@ -191,6 +200,103 @@ func (e *Engine) takePending(downloadID int64) *PendingRequest {
 	return nil
 }
 
+// SetConflictPolicy sets what happens when a finished file's name is already
+// taken: "overwrite", "keep_both", anything else asks the user.
+func (e *Engine) SetConflictPolicy(policy string) {
+	e.mu.Lock()
+	e.conflictPolicy = policy
+	e.mu.Unlock()
+}
+
+// ErrStopping is returned for work that can't start during shutdown.
+var ErrStopping = errors.New("shutting down")
+
+// ResolveConflict places a file waiting in "conflict": action is "overwrite"
+// or "keep_both". Anything but a waiting row gives ErrStatus. The move runs in
+// the background.
+func (e *Engine) ResolveConflict(id int64, action string) error {
+	if action != "overwrite" && action != "keep_both" {
+		return fmt.Errorf("unknown action %q", action)
+	}
+	if !e.addWork() {
+		return ErrStopping
+	}
+	var src, shown string
+	if err := e.queue.Update(id, func(dl *db.Download) bool {
+		if dl.Status != "conflict" {
+			return false
+		}
+		src, shown = dl.DestinationPath, dl.ErrorMessage
+		dl.Status, dl.ErrorMessage = "processing", ""
+		return true
+	}); err != nil {
+		e.wg.Done()
+		return err
+	}
+	e.placeInBackground(id, src, action, shown)
+	return nil
+}
+
+// addWork registers work that Stop has to wait for; false once Stop has begun.
+func (e *Engine) addWork() bool {
+	e.transferMu.Lock() // Stop takes it between closing stopCh and waiting
+	defer e.transferMu.Unlock()
+	select {
+	case <-e.stopCh:
+		return false
+	default:
+	}
+	e.wg.Add(1)
+	return true
+}
+
+// placeInBackground places a file that isn't part of a running transfer. The
+// caller has registered the work with e.wg.
+func (e *Engine) placeInBackground(id int64, src, policy, shown string) {
+	// Keep the temp name from a new transfer until the row is settled.
+	name := filepath.Base(src)
+	e.transferMu.Lock()
+	e.activeDestPaths[name]++
+	e.transferMu.Unlock()
+	go func() {
+		defer e.wg.Done()
+		defer e.releaseName(name)
+		e.publishMoving(id)
+		e.placeFile(id, src, policy, true, shown)
+	}()
+}
+
+// releaseName gives up one hold on a temp file name.
+func (e *Engine) releaseName(name string) {
+	e.transferMu.Lock()
+	defer e.transferMu.Unlock()
+	if e.activeDestPaths[name]--; e.activeDestPaths[name] <= 0 {
+		delete(e.activeDestPaths, name)
+	}
+}
+
+func (e *Engine) publishMoving(id int64) {
+	e.bus.Publish(irc.Event{
+		Type: irc.EventDownloadStatus,
+		Data: map[string]interface{}{"download_id": id, "status": "processing", "phase": "moving"},
+	})
+}
+
+// finishInterrupted places the files an unclean shutdown left in temp_dir. It
+// always asks about a name that is taken: a choice made just before the
+// shutdown isn't known any more, and nothing may be overwritten on a guess.
+func (e *Engine) finishInterrupted() {
+	downloads, err := e.store.GetDownloads("processing")
+	if err != nil {
+		log.Printf("warning: listing interrupted downloads: %v", err)
+		return
+	}
+	for _, dl := range downloads {
+		e.wg.Add(1)
+		e.placeInBackground(dl.ID, dl.DestinationPath, "ask", "")
+	}
+}
+
 func (e *Engine) Queue() *Queue {
 	return e.queue
 }
@@ -205,6 +311,7 @@ func (e *Engine) Start() {
 	if err := e.queue.RequeueInterrupted(); err != nil {
 		log.Printf("warning: failed to requeue interrupted downloads: %v", err)
 	}
+	e.finishInterrupted()
 	e.wg.Add(1)                                      // the loop starts transfers: Stop must not return while it runs
 	e.eventCh = e.bus.Subscribe(irc.EventIRCMessage) // it must not lose offers to progress events
 	go e.loop()
@@ -754,7 +861,7 @@ func (e *Engine) handleMessage(ev irc.Event) {
 
 	e.transferMu.Lock()
 	destPath := e.uniqueDestPathLocked(offer.Filename, st.TempDir)
-	e.activeDestPaths[filepath.Base(destPath)] = true
+	e.activeDestPaths[filepath.Base(destPath)]++
 	e.transferMu.Unlock()
 
 	// Start transfer in goroutine
@@ -767,11 +874,7 @@ func (e *Engine) handleMessage(ev irc.Event) {
 func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer, destPath string, passivePorts string) {
 	defer e.wg.Done()
 	var listener net.Listener
-	release := func() {
-		e.transferMu.Lock()
-		delete(e.activeDestPaths, filepath.Base(destPath))
-		e.transferMu.Unlock()
-	}
+	release := func() { e.releaseName(filepath.Base(destPath)) }
 	if offer.Passive {
 		cancels := e.cancelCount(dl.ID)
 		l, err := e.answerPassive(dl.ServerID, bot, offer, passivePorts)
@@ -827,7 +930,7 @@ func (e *Engine) uniqueDestPathLocked(filename, tempDir string) string {
 			name = fmt.Sprintf("%s.%d%s", base, i, ext)
 		}
 		candidate := filepath.Join(tempDir, name)
-		if e.activeDestPaths[name] {
+		if e.activeDestPaths[name] > 0 {
 			continue
 		}
 		if _, err := os.Stat(candidate); err == nil {
@@ -941,9 +1044,9 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 		if e.activeTransfers[downloadID] == tr { // a retry may have replaced it
 			delete(e.activeTransfers, downloadID)
 		}
-		// Still ours: uniqueDestPathLocked gives a held name to nobody else.
-		delete(e.activeDestPaths, filepath.Base(destPath))
 		e.transferMu.Unlock()
+		// uniqueDestPathLocked gives a held name to nobody else.
+		e.releaseName(filepath.Base(destPath))
 		// This transfer freed a slot (completed, failed, or cancelled) —
 		// start the next queued download if any.
 		e.TryDispatchQueued()
@@ -1014,9 +1117,14 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 		return
 	}
 
-	// The DCC transfer is done. Mark "processing" (not counted as active, so
-	// the freed slot can be reused immediately) and publish it so the UI
-	// stops showing "downloading" while the move/extraction run.
+	// The DCC transfer is done. The speeds stay on the row, for a completion
+	// that may come much later.
+	if err := e.queue.UpdateProgress(downloadID, tr.BytesReceived(), tr.PeakSpeed(), tr.AverageSpeed()); err != nil {
+		log.Printf("download %d: saving speeds: %v", downloadID, err)
+	}
+	// Mark "processing" (not counted as active, so the freed slot can be reused
+	// immediately) and publish it so the UI stops showing "downloading" while
+	// the move/extraction run.
 	if err := e.queue.MarkProcessing(downloadID, destPath); errors.Is(err, ErrStatus) {
 		// Cancelled before CancelTransfer could reach this transfer.
 		log.Printf("discarding %s: %v", destPath, err)
@@ -1025,33 +1133,48 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	} else if err != nil {
 		log.Printf("failed to mark download %d processing: %v", downloadID, err)
 	}
-	e.bus.Publish(irc.Event{
-		Type: irc.EventDownloadStatus,
-		Data: map[string]interface{}{
-			"download_id": downloadID,
-			"status":      "processing",
-			"phase":       "moving",
-		},
-	})
+	e.publishMoving(downloadID)
 	e.TryDispatchQueued()
 
-	// Loaded once, up front: destination (target_dir/auto_subdir) and
-	// extraction (auto_extract) both key off this row, and the stats-only
-	// early-out below needs it too.
-	dl, dlErr := e.store.GetDownload(downloadID)
-	if dlErr != nil {
-		log.Printf("failed to load download %d for post-processing: %v", downloadID, dlErr)
-	}
+	e.mu.RLock()
+	policy := e.conflictPolicy
+	e.mu.RUnlock()
+	e.placeFile(downloadID, destPath, policy, false, "")
+}
 
-	finalPath := destPath
+// placeFile moves a finished download from temp_dir (src) to where it belongs,
+// unpacks it and completes the row. policy says what to do if its name is
+// taken there: "overwrite", "keep_both", anything else waits for the user.
+// With keepWaiting a file that can't be moved at all goes back to waiting,
+// rather than being completed while it is still in temp_dir. shown is the
+// question the user answered with "overwrite": it covers that file only.
+func (e *Engine) placeFile(downloadID int64, src, policy string, keepWaiting bool, shown string) {
+	// destination (target_dir/auto_subdir) and extraction (auto_extract) both
+	// key off this row.
+	dl, err := e.store.GetDownload(downloadID)
+	if err != nil { // stays "processing": the next start places it
+		log.Printf("failed to load download %d for post-processing: %v", downloadID, err)
+		return
+	}
+	if _, err := os.Lstat(src); os.IsNotExist(err) {
+		e.failDownload(downloadID, "the downloaded file is gone: "+src)
+		return
+	}
 
 	// Stats-only downloads never had a real file to keep: remove the temp
 	// file and skip the move/extraction entirely rather than running them
 	// against a path that no longer exists.
-	if dlErr == nil && dl != nil && dl.StatsOnly {
-		os.Remove(destPath)
-		e.finishTransfer(downloadID, dl, finalPath, "stats_only", tr)
+	if dl.StatsOnly {
+		os.Remove(src)
+		e.finishTransfer(downloadID, dl, src, "stats_only")
 		return
+	}
+
+	// The offered name, not the temp one: "x.1.mkv" must not reach the library
+	// or hide that "x.mkv" is there already.
+	name := dl.Filename
+	if name == "" || name == "." || name == ".." || name != filepath.Base(name) {
+		name = filepath.Base(src)
 	}
 
 	// Pick the destination directory: an explicit per-download target wins;
@@ -1059,15 +1182,15 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	// it drops flat into downloads_dir, unmatched.
 	destDir := ""
 	var matchedCat *library.Category
-	if dlErr == nil && dl != nil && dl.ExpectedFilename != "" {
+	if dl.ExpectedFilename != "" {
 		// Kept mismatch: leave it unsorted in downloads_dir for inspection,
 		// never filed into the library or extracted (matchedCat stays nil).
-	} else if dlErr == nil && dl != nil && dl.TargetDir != "" {
+	} else if dl.TargetDir != "" {
 		destDir = dl.TargetDir
-	} else if e.library != nil && dlErr == nil && dl != nil && dl.AutoSubdir {
+	} else if e.library != nil && dl.AutoSubdir {
 		libCfg := e.library.Get()
 		if libCfg.AutoOrganize {
-			if dir, cat, _, ok := library.Resolve(&libCfg, offer.Filename); ok {
+			if dir, cat, _, ok := library.Resolve(&libCfg, name); ok {
 				destDir, matchedCat = dir, cat
 			}
 		}
@@ -1075,38 +1198,9 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	if destDir == "" {
 		destDir = e.downloadsDir()
 	}
-	// A failed move must not leave the file silently in the hidden temp dir:
-	// fall back to the downloads dir and record why on the download.
-	moveNote := ""
-	if destDir != "" {
-		if moved, err := routing.MoveFile(destPath, destDir); err != nil && moved != "" {
-			// The copy worked and only removing the temp file failed: the
-			// destination is valid, so don't copy the file a second time.
-			log.Printf("download %d: copied to %s but temp file not removed: %v", downloadID, moved, err)
-			finalPath = moved
-		} else if err != nil {
-			log.Printf("routing move failed for download %d: %v", downloadID, err)
-			moveNote = fmt.Sprintf("could not move to %s: %v", destDir, fscheck.Describe(err, destDir))
-			if fallback := e.downloadsDir(); fallback != "" && filepath.Clean(fallback) != filepath.Clean(destDir) {
-				if moved, ferr := routing.MoveFile(destPath, fallback); ferr == nil {
-					finalPath = moved
-					moveNote += "; saved to " + fallback + " instead"
-				} else {
-					moveNote += fmt.Sprintf("; fallback to %s failed too (%v), file left at %s", fallback, ferr, destPath)
-				}
-			} else {
-				moveNote += ", file left at " + destPath
-			}
-			e.bus.Publish(irc.Event{
-				Type: irc.EventNotification,
-				Data: map[string]string{
-					"severity": "warning",
-					"message":  fmt.Sprintf("%s: %s", offer.Filename, moveNote),
-				},
-			})
-		} else {
-			finalPath = moved
-		}
+	finalPath, moveNote, waiting := e.moveFinished(downloadID, src, destDir, name, policy, keepWaiting, shown)
+	if waiting {
+		return
 	}
 
 	// Auto-extract flattens the archive's files directly into the resolved
@@ -1114,8 +1208,8 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	// unmatched file (dropped flat into downloads_dir) is never extracted —
 	// and the category's auto_extract is further gated by the download's
 	// own opt-out.
-	autoExtract := matchedCat != nil && matchedCat.AutoExtract && dlErr == nil && dl != nil && dl.AutoExtract
-	if autoExtract && routing.IsArchive(offer.Filename) {
+	autoExtract := matchedCat != nil && matchedCat.AutoExtract && dl.AutoExtract
+	if autoExtract && routing.IsArchive(name) {
 		e.bus.Publish(irc.Event{
 			Type: irc.EventDownloadStatus,
 			Data: map[string]interface{}{
@@ -1134,12 +1228,12 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 				available := fsStat.Bavail * uint64(fsStat.Bsize)
 				needed := uint64(info.Size())
 				if available < needed {
-					log.Printf("auto-extract skipped for download %d (%s): insufficient disk space (need %d, have %d)", downloadID, offer.Filename, needed, available)
+					log.Printf("auto-extract skipped for download %d (%s): insufficient disk space (need %d, have %d)", downloadID, name, needed, available)
 					e.bus.Publish(irc.Event{
 						Type: irc.EventNotification,
 						Data: map[string]string{
 							"severity": "warning",
-							"message":  fmt.Sprintf("Extraction skipped for %s: insufficient disk space (need %d MB, have %d MB)", offer.Filename, needed/1024/1024, available/1024/1024),
+							"message":  fmt.Sprintf("Extraction skipped for %s: insufficient disk space (need %d MB, have %d MB)", name, needed/1024/1024, available/1024/1024),
 						},
 					})
 					skipExtract = true
@@ -1152,12 +1246,12 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 			var extractErr error
 			extracted, staging, extractErr = library.ExtractAny(finalPath, extractDir)
 			if extractErr != nil {
-				log.Printf("auto-extract failed for download %d (%s): %v", downloadID, offer.Filename, extractErr)
+				log.Printf("auto-extract failed for download %d (%s): %v", downloadID, name, extractErr)
 				e.bus.Publish(irc.Event{
 					Type: irc.EventNotification,
 					Data: map[string]string{
 						"severity": "warning",
-						"message":  fmt.Sprintf("Extraction failed for %s: %v", offer.Filename, extractErr),
+						"message":  fmt.Sprintf("Extraction failed for %s: %v", name, extractErr),
 					},
 				})
 				// Archive remains untouched. Download stays completed.
@@ -1177,36 +1271,123 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 			log.Printf("failed to record move note for download %d: %v", downloadID, err)
 		}
 	}
-	e.finishTransfer(downloadID, dl, finalPath, "completed", tr)
+	e.finishTransfer(downloadID, dl, finalPath, "completed")
+}
+
+// moveFinished moves src to destDir/name, or else into downloads_dir. It
+// returns where the file is now and a note if that isn't where it should be;
+// waiting means the download was parked as "conflict" instead.
+//
+// placeMu makes "is the name free?" and the move one step for placements
+// running side by side.
+// ponytail: one lock for all folders, so a long cross-filesystem copy holds up
+// the other moves; lock per destination path if that matters.
+func (e *Engine) moveFinished(downloadID int64, src, destDir, name, policy string, keepWaiting bool, shown string) (finalPath, moveNote string, waiting bool) {
+	// A failed move must not leave the file silently in the hidden temp dir:
+	// fall back to the downloads dir and record why on the download.
+	e.placeMu.Lock()
+	defer e.placeMu.Unlock()
+	finalPath = src
+	target := filepath.Join(destDir, name)
+	// temp_dir may be the destination itself: then there is nothing to move.
+	if destDir != "" && !sameFile(src, target) {
+		exists := "already exists: " + target
+		if policy == "keep_both" || (policy == "overwrite" && (!keepWaiting || shown == exists)) {
+			// decided
+		} else if _, err := os.Lstat(target); err == nil {
+			e.awaitDecision(downloadID, src, exists)
+			return "", "", true
+		}
+		if moved, err := routing.Move(src, destDir, name, policy == "overwrite"); err != nil && moved != "" {
+			// The copy worked and only removing the temp file failed: the
+			// destination is valid, so don't copy the file a second time.
+			log.Printf("download %d: copied to %s but temp file not removed: %v", downloadID, moved, err)
+			finalPath = moved
+		} else if err != nil {
+			log.Printf("routing move failed for download %d: %v", downloadID, err)
+			moveNote = fmt.Sprintf("could not move to %s: %v", destDir, fscheck.Describe(err, destDir))
+			if fallback := e.downloadsDir(); fallback != "" && filepath.Clean(fallback) != filepath.Clean(destDir) {
+				if moved, ferr := routing.Move(src, fallback, name, false); ferr == nil {
+					finalPath = moved
+					moveNote += "; saved to " + fallback + " instead"
+				} else {
+					moveNote += fmt.Sprintf("; fallback to %s failed too (%v), file left at %s", fallback, ferr, src)
+				}
+			} else {
+				moveNote += ", file left at " + src
+			}
+			e.bus.Publish(irc.Event{
+				Type: irc.EventNotification,
+				Data: map[string]string{
+					"severity": "warning",
+					"message":  fmt.Sprintf("%s: %s", name, moveNote),
+				},
+			})
+			if keepWaiting && finalPath == src {
+				msg := moveNote
+				if _, err := os.Lstat(target); err == nil {
+					msg = exists
+				}
+				e.awaitDecision(downloadID, src, msg)
+				return "", "", true
+			}
+		} else {
+			finalPath = moved
+		}
+	}
+	return finalPath, moveNote, false
+}
+
+// awaitDecision parks a finished download as "conflict": its file stays at src
+// until the user resolves or cancels it.
+func (e *Engine) awaitDecision(downloadID int64, src, msg string) {
+	if err := e.queue.Update(downloadID, func(dl *db.Download) bool {
+		if dl.Status == "cancelled" {
+			return false
+		}
+		dl.Status, dl.DestinationPath, dl.ErrorMessage = "conflict", src, msg
+		return true
+	}); err != nil {
+		log.Printf("failed to mark download %d waiting: %v", downloadID, err)
+		return
+	}
+	e.bus.Publish(irc.Event{
+		Type: irc.EventDownloadStatus,
+		Data: map[string]interface{}{"download_id": downloadID, "status": "conflict", "error": msg},
+	})
+}
+
+// sameFile reports whether both paths exist and are the same file.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
 }
 
 // finishTransfer marks a download completed at finalPath, records its
 // DownloadStat (statStatus is normally "completed", or "stats_only" when the
 // temp file was removed instead of routed), and publishes the "completed"
-// WebSocket event. dl may be nil if the row failed to load; the stat is then
-// skipped since there's nothing to record from.
-func (e *Engine) finishTransfer(downloadID int64, dl *db.Download, finalPath, statStatus string, tr *dcc.Transfer) {
-	if err := e.queue.MarkCompleted(downloadID, finalPath, tr.PeakSpeed(), tr.AverageSpeed()); err != nil {
+// WebSocket event. The speeds are the ones stored on dl.
+func (e *Engine) finishTransfer(downloadID int64, dl *db.Download, finalPath, statStatus string) {
+	if err := e.queue.MarkCompleted(downloadID, finalPath, dl.PeakSpeed, dl.AverageSpeed); err != nil {
 		log.Printf("failed to mark download %d completed: %v", downloadID, err)
 	}
 
-	if dl != nil {
-		now := time.Now()
-		stat := &db.DownloadStat{
-			Filename:    dl.Filename,
-			SizeBytes:   dl.Filesize,
-			ServerID:    dl.ServerID,
-			Channel:     dl.Channel,
-			BotNick:     dl.BotNick,
-			PackNumber:  dl.PackNumber,
-			StartedAt:   dl.StartedAt,
-			CompletedAt: &now,
-			Status:      statStatus,
-			StatsOnly:   dl.StatsOnly,
-		}
-		if recordErr := e.store.CreateDownloadStat(stat); recordErr != nil {
-			log.Printf("warning: could not record download stat: %v", recordErr)
-		}
+	now := time.Now()
+	stat := &db.DownloadStat{
+		Filename:    dl.Filename,
+		SizeBytes:   dl.Filesize,
+		ServerID:    dl.ServerID,
+		Channel:     dl.Channel,
+		BotNick:     dl.BotNick,
+		PackNumber:  dl.PackNumber,
+		StartedAt:   dl.StartedAt,
+		CompletedAt: &now,
+		Status:      statStatus,
+		StatsOnly:   dl.StatsOnly,
+	}
+	if recordErr := e.store.CreateDownloadStat(stat); recordErr != nil {
+		log.Printf("warning: could not record download stat: %v", recordErr)
 	}
 
 	e.bus.Publish(irc.Event{
@@ -1215,8 +1396,8 @@ func (e *Engine) finishTransfer(downloadID int64, dl *db.Download, finalPath, st
 			"download_id": downloadID,
 			"status":      "completed",
 			"path":        finalPath,
-			"peak_speed":  tr.PeakSpeed(),
-			"avg_speed":   tr.AverageSpeed(),
+			"peak_speed":  dl.PeakSpeed,
+			"avg_speed":   dl.AverageSpeed,
 		},
 	})
 }

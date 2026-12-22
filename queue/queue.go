@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -121,22 +122,25 @@ func (q *Queue) MarkNeedsAction(id int64, msg string) error {
 }
 
 func (q *Queue) Cancel(id int64) error {
-	_, err := q.cancel(id)
+	_, _, err := q.cancel(id)
 	return err
 }
 
-// cancel is Cancel, also reporting the status the download had before.
-func (q *Queue) cancel(id int64) (was string, err error) {
+// cancel is Cancel, also reporting the status the download had before and, for
+// one that was waiting on a conflict, the file to discard.
+func (q *Queue) cancel(id int64) (was, waiting string, err error) {
 	err = q.Update(id, func(dl *db.Download) bool {
 		was = dl.Status
 		switch was {
 		case "completed", "processing": // the file is already here
 			return false
+		case "conflict":
+			waiting, dl.DestinationPath, dl.ErrorMessage = dl.DestinationPath, "", ""
 		}
 		dl.Status = "cancelled"
 		return true
 	})
-	return was, err
+	return was, waiting, err
 }
 
 func (q *Queue) Retry(id int64) error {
@@ -210,13 +214,11 @@ func (q *Queue) UpdateProgress(id int64, bytesReceived, peakSpeed, avgSpeed int6
 	})
 }
 
-// RequeueInterrupted sets all "downloading" status downloads back to "queued",
-// and flips leftover "processing" downloads to "completed": the file itself
-// finished transferring (that's what "processing" means), only the
-// post-processing step (moving/hooks/extraction) was interrupted by the
-// unclean shutdown, and the file is already sitting at its last-known
-// destination path on disk. Called on app startup to recover from unclean
-// shutdown.
+// RequeueInterrupted recovers from an unclean shutdown, at startup.
+// "downloading" rows are queued again. A "processing" row whose file is still
+// at its temporary path wasn't moved yet: it stays as it is, for the engine to
+// place. Any other "processing" row is completed: the file was moved, only the
+// rest of the post-processing was interrupted.
 func (q *Queue) RequeueInterrupted() error {
 	downloads, err := q.store.GetDownloads("downloading")
 	if err != nil {
@@ -235,6 +237,9 @@ func (q *Queue) RequeueInterrupted() error {
 		return err
 	}
 	for _, dl := range processing {
+		if info, err := os.Lstat(dl.DestinationPath); err == nil && info.Mode().IsRegular() {
+			continue
+		}
 		log.Printf("download %d was interrupted mid-processing; marking completed at %s", dl.ID, dl.DestinationPath)
 		now := time.Now()
 		dl.Status = "completed"
