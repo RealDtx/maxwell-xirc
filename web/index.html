@@ -967,7 +967,7 @@
                                                     <span
                                                         class="badge"
                                                         :class="'badge-' + dl.status"
-                                                        x-text="dl.status === 'conflict' ? 'file exists' : dl.status"
+                                                        x-text="dl.status === 'conflict' ? (conflictPath(dl) ? 'file exists' : 'not moved') : dl.status"
                                                     ></span>
                                                     <span x-show="dl.ssl" title="Transferred over SSL" aria-label="SSL">🔒</span>
                                                     <span x-show="dl.expected_filename" class="badge badge-needs_action"
@@ -1039,7 +1039,7 @@
                                                     <span>
                                                         <button class="btn btn-primary btn-sm" style="margin-right:4px" @click="decideConflict(dl)">Decide…</button>
                                                         <button class="btn btn-danger btn-sm" @click="cancelConflict(dl)"
-                                                                title="Discard the new file; the existing one is kept">Cancel</button>
+                                                                :title="conflictPath(dl) ? 'Discard the new file; the existing one is kept' : 'Discard the downloaded file'">Cancel</button>
                                                     </span>
                                                 </template>
                                                 <template x-if="dl.status === 'failed' || dl.status === 'needs_action' || dl.status === 'cancelled'">
@@ -2609,8 +2609,8 @@
                             title="Clear server log">Clear</button>
                 </div>
 
-                <!-- Connect/Disconnect buttons (advanced mode, admin only) -->
-                <div x-show="appMode === 'advanced' && isAdmin" style="padding:10px 12px; border-top:1px solid var(--border); display:flex; gap:8px;">
+                <!-- Connect/Disconnect buttons (admin only; simple mode gets them while a server waits to retry) -->
+                <div x-show="isAdmin && (appMode === 'advanced' || serverStatus(activeServer) === 'retrying')" style="padding:10px 12px; border-top:1px solid var(--border); display:flex; gap:8px;">
                     <button @click="api.connectServer(activeServer).catch(console.error)"
                             class="btn btn-primary btn-sm">Connect</button>
                     <button @click="api.disconnectServer(activeServer).catch(console.error)"

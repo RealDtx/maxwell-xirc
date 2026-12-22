@@ -232,7 +232,7 @@ func TestConflictMarkup(t *testing.T) {
 		t.Error("Overwrite is not an admin-only danger button")
 	}
 	for _, needed := range []string{
-		`x-text="dl.status === 'conflict' ? 'file exists' : dl.status"`,
+		`x-text="dl.status === 'conflict' ? (conflictPath(dl) ? 'file exists' : 'not moved') : dl.status"`,
 		`@click="decideConflict(dl)">Decide…</button>`,
 		`@click="cancelConflict(dl)"`,
 		`x-model="systemForm.downloads.on_conflict"`,

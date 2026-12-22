@@ -354,13 +354,15 @@ document.addEventListener('alpine:init', () => {
 
         serverStatus(serverId) {
             const s = this.ircStatus[serverId];
-            return s ? s.status : 'disconnected';
+            if (!s) return 'disconnected';
+            // The server still calls it "disconnected" while it waits to try again.
+            return s.retrying ? 'retrying' : s.status;
         },
 
         // Hover text for status dots/badges: since when, lag, reconnects, last error.
         serverStatusTitle(serverId) {
             const s = this.ircStatus[serverId] || {};
-            const status = s.status || 'disconnected';
+            const status = this.serverStatus(serverId) || 'disconnected';
             const lines = [];
             if (status === 'connected') {
                 lines.push('Connected' + (s.connected_at
@@ -369,6 +371,8 @@ document.addEventListener('alpine:init', () => {
                 if (s.lag_ms) lines.push('Lag: ' + s.lag_ms + ' ms');
             } else if (status === 'connecting') {
                 lines.push('Connecting… registering with the IRC server can take a minute');
+            } else if (status === 'retrying') {
+                lines.push('Retrying: waiting for the next connection attempt');
             } else {
                 lines.push('Disconnected');
             }
@@ -2090,7 +2094,8 @@ document.addEventListener('alpine:init', () => {
         },
 
         cancelConflict(dl) {
-            if (!confirm('Cancel ' + dl.filename + ' and delete the downloaded file? The existing file is kept.')) return;
+            const kept = this.conflictPath(dl) ? ' The existing file is kept.' : ''; // a failed move has none
+            if (!confirm('Cancel ' + dl.filename + ' and delete the downloaded file?' + kept)) return;
             this.cancelDownload(dl.id);
         },
 
@@ -2480,6 +2485,7 @@ document.addEventListener('alpine:init', () => {
                     connected_at: d.connected_at || (this.ircStatus[data.server_id] || {}).connected_at,
                     reconnect_count: d.reconnect_count !== undefined ? d.reconnect_count : (this.ircStatus[data.server_id] || {}).reconnect_count,
                     lag_ms: d.lag_ms !== undefined ? d.lag_ms : (this.ircStatus[data.server_id] || {}).lag_ms,
+                    retrying: !!d.retrying,
                 });
             } else if (type === 'error_event') {
                 this._addError(data.data || data);
@@ -3317,6 +3323,7 @@ document.addEventListener('alpine:init', () => {
                         connected_at: s.connected_at,
                         reconnect_count: s.reconnect_count,
                         lag_ms: s.lag_ms,
+                        retrying: !!s.retrying,
                     };
                 }
                 this.ircStatus = statusMap;

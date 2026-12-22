@@ -73,7 +73,7 @@ body {
 }
 .status-dot.connected { background: var(--success); }
 .status-dot.connecting { background: var(--warning); }
-.status-dot.disconnected { background: var(--danger); }
+.status-dot.disconnected, .status-dot.retrying { background: var(--danger); }
 
 .sidebar-quick-add { padding: 4px 16px; }
 .sidebar-quick-add button {
