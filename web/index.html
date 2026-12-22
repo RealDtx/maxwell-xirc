@@ -967,7 +967,7 @@
                                                     <span
                                                         class="badge"
                                                         :class="'badge-' + dl.status"
-                                                        x-text="dl.status"
+                                                        x-text="dl.status === 'conflict' ? 'file exists' : dl.status"
                                                     ></span>
                                                     <span x-show="dl.ssl" title="Transferred over SSL" aria-label="SSL">🔒</span>
                                                     <span x-show="dl.expected_filename" class="badge badge-needs_action"
@@ -998,7 +998,7 @@
                                                     </div>
                                                 </template>
                                                 <template x-if="dl.status !== 'downloading' && dl.status !== 'processing'">
-                                                    <span x-text="dl.status === 'completed' ? '100%' : '-'"></span>
+                                                    <span x-text="dl.status === 'completed' || dl.status === 'conflict' ? '100%' : '-'"></span>
                                                 </template>
                                             </td>
                                             <td :title="dl.error_message || ''" :style="dl.status === 'completed' && dl.error_message ? 'color:var(--warning)' : ''" x-text="dlSpeedInfo(dl)"></td>
@@ -1033,6 +1033,13 @@
                                                         <template x-if="dl.status === 'queued' && isAdmin">
                                                             <button class="btn btn-sm" style="margin-left:4px" @click="moveToFront(dl.id)">Move to front</button>
                                                         </template>
+                                                    </span>
+                                                </template>
+                                                <template x-if="dl.status === 'conflict'">
+                                                    <span>
+                                                        <button class="btn btn-primary btn-sm" style="margin-right:4px" @click="decideConflict(dl)">Decide…</button>
+                                                        <button class="btn btn-danger btn-sm" @click="cancelConflict(dl)"
+                                                                title="Discard the new file; the existing one is kept">Cancel</button>
                                                     </span>
                                                 </template>
                                                 <template x-if="dl.status === 'failed' || dl.status === 'needs_action' || dl.status === 'cancelled'">
@@ -1660,6 +1667,16 @@
                                                     :title="systemLocked('downloads.on_mismatch') ? 'Set by environment variable ' + systemEnvVar('downloads.on_mismatch') : ''">
                                                 <option value="delete">Don't download it</option>
                                                 <option value="keep">Download, leave unsorted in downloads folder</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group">
+                                            <label>When a finished file already exists in the destination folder</label>
+                                            <select x-model="systemForm.downloads.on_conflict"
+                                                    :disabled="systemLocked('downloads.on_conflict')"
+                                                    :title="systemLocked('downloads.on_conflict') ? 'Set by environment variable ' + systemEnvVar('downloads.on_conflict') : ''">
+                                                <option value="ask">Ask me</option>
+                                                <option value="keep_both">Keep both</option>
+                                                <option value="overwrite">Overwrite</option>
                                             </select>
                                         </div>
                                         <div class="form-group">
@@ -2867,6 +2884,36 @@
         </div>
     </template>
 </div>
+
+<!-- File-exists dialog: a finished download whose name is already taken -->
+<template x-if="conflictDialog">
+<div id="conflict-dialog" role="dialog" aria-modal="true" aria-label="File already exists" @keydown.escape.window="closeConflict()"
+     style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
+    <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:480px; max-width:90vw; padding:16px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between;">
+            <span style="font-weight:600;">File already exists</span>
+            <button aria-label="Close" title="Decide later (Esc)" @click="closeConflict()" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
+        </div>
+        <div class="text-sm" style="word-break:break-all;" x-text="conflictDialog.name"></div>
+        <div class="text-sm">The new file is waiting, because this file is already there:</div>
+        <div class="text-sm" style="word-break:break-all; font-family:monospace;" x-text="conflictDialog.path"></div>
+        <div class="text-sm" x-show="isAdmin">"Overwrite" deletes the existing file. "Keep both" stores the new one under another name.</div>
+        <div class="text-sm" x-show="!isAdmin">"Keep both" stores the new file under another name. Only an admin can overwrite.</div>
+        <label class="text-sm" x-show="isAdmin && conflictDialog.canRemember">
+            <input type="checkbox" x-model="conflictDialog.remember">
+            Always do this (changes the setting)
+        </label>
+        <div class="text-sm" role="alert" x-show="conflictDialog.error" style="color:var(--danger);" x-text="conflictDialog.error"></div>
+        <div style="display:flex; gap:8px; justify-content:flex-end;">
+            <template x-if="isAdmin">
+                <button class="btn btn-sm btn-danger" :disabled="conflictDialog.busy" @click="$event.detail > 1 || resolveConflict('overwrite')">Overwrite</button>
+            </template>
+            <button id="conflict-keep-both" class="btn btn-sm btn-primary" :disabled="conflictDialog.busy" @click="resolveConflict('keep_both')">Keep both</button>
+        </div>
+    </div>
+</div>
+</template>
+<!-- /File-exists dialog -->
 
 <!-- Copy-links fallback (clipboard API unavailable on plain http) -->
 <div role="dialog" aria-modal="true" aria-label="Copy these links" x-show="linksCopyText" x-cloak @keydown.escape.window="linksCopyText = null"

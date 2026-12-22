@@ -248,6 +248,7 @@ tr:hover { background: rgba(255,255,255,0.02); }
 .badge-completed { background: var(--success); color: #1a1a2e; }
 .badge-failed { background: var(--danger); color: #fff; }
 .badge-needs_action { background: var(--warning); color: #1a1a2e; }
+.badge-conflict { background: var(--warning); color: #1a1a2e; }
 .badge-cancelled { background: var(--text-muted); color: #fff; }
 @keyframes badge-pulse {
     0%, 100% { opacity: 1; }

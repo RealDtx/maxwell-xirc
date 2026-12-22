@@ -249,6 +249,9 @@ document.addEventListener('alpine:init', () => {
         fmViewer: null,        // { name, url, download, kind, error, x, y, max }
         _fmDrag: null,         // { dx, dy } while the viewer title bar is dragged
         fmExtractDialog: null, // { name, deleteArchive }
+        // A finished download whose name is taken (status 'conflict').
+        conflictDialog: null,  // { id, name, path, remember, canRemember, busy, error }
+        _conflictDismissed: false, // closed without a decision: don't open by itself
         fileManagerFilter: '',
         fileManagerSort: { col: 'name', dir: 'asc' },
         fileManagerSelected: {},
@@ -1886,7 +1889,8 @@ document.addEventListener('alpine:init', () => {
         filteredDownloads() {
             var arr = this.downloads;
             if (this.downloadFilter === 'failed') {
-                arr = arr.filter(d => d.status === 'failed' || d.status === 'needs_action');
+                // All rows that need attention; a waiting one is listed but not clearable.
+                arr = arr.filter(d => d.status === 'failed' || d.status === 'needs_action' || d.status === 'conflict');
             } else if (this.downloadFilter === 'downloading') {
                 arr = arr.filter(d => d.status === 'downloading' || d.status === 'processing');
             } else if (this.downloadFilter !== 'all') {
@@ -1995,6 +1999,77 @@ document.addEventListener('alpine:init', () => {
             api.retryDownload(id).catch(e => alert('Retry failed: ' + e.message)).then(() => this.loadDownloads());
         },
 
+        conflictPath(dl) {
+            return (dl.error_message || '').replace(/^already exists: /, '');
+        },
+
+        openConflict(dl) {
+            this.conflictDialog = { id: dl.id, name: dl.filename, path: this.conflictPath(dl),
+                remember: false, canRemember: false, busy: false, error: '' };
+            const d = this.conflictDialog;
+            if (this.isAdmin) {
+                api.getSettings().then(s => {
+                    if (Array.isArray(s.locked)) d.canRemember = !s.locked.includes('downloads.on_conflict');
+                }).catch(console.error);
+            }
+            // The safe choice gets the focus.
+            this.$nextTick(() => {
+                const el = document.getElementById('conflict-keep-both');
+                if (el) el.focus();
+            });
+        },
+
+        // The "Decide…" button.
+        decideConflict(dl) {
+            this._conflictDismissed = false;
+            this.openConflict(dl);
+        },
+
+        // Opens the dialog by itself: not after it was closed, not over another
+        // dialog and not while someone is typing. The row and its badge remain.
+        offerConflict(dl) {
+            if (!dl || dl.status !== 'conflict' || this.conflictDialog || this._conflictDismissed || this._userBusy()) return;
+            this.openConflict(dl);
+        },
+
+        _userBusy() {
+            const el = document.activeElement;
+            if (el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' ||
+                (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes(el.type)))) return true;
+            // The file viewer is a window without role="dialog".
+            if (this.fmViewer) return true;
+            return Array.from(document.querySelectorAll('[role="dialog"]')).some(x => x.getClientRects().length > 0);
+        },
+
+        closeConflict() {
+            this.conflictDialog = null;
+            this._conflictDismissed = true;
+        },
+
+        async resolveConflict(action) {
+            const d = this.conflictDialog;
+            if (!d || d.busy || (action === 'overwrite' && !this.isAdmin)) return;
+            d.busy = true;
+            d.error = '';
+            const remember = !!(this.isAdmin && d.canRemember && d.remember);
+            const res = await api.resolveDownload(d.id, action, remember);
+            d.busy = false;
+            if (!res.ok && res.status !== 409) {
+                d.error = res.data.error || ('Request failed (' + res.status + ')');
+                return;
+            }
+            // An open settings form must not save the old value back.
+            if (res.ok && remember && this.systemForm) this.systemForm.downloads.on_conflict = action;
+            if (this.conflictDialog === d) this.conflictDialog = null;
+            await this.loadDownloads();
+            if (res.ok) this.offerConflict(this.downloads.find(x => x.status === 'conflict' && x.id !== d.id));
+        },
+
+        cancelConflict(dl) {
+            if (!confirm('Cancel ' + dl.filename + ' and delete the downloaded file? The existing file is kept.')) return;
+            this.cancelDownload(dl.id);
+        },
+
         moveToFront(id) {
             api.moveDownload(id).then(() => this.loadDownloads()).catch(console.error);
         },
@@ -2015,7 +2090,9 @@ document.addEventListener('alpine:init', () => {
             this.setView('files');
 
             let path = null, isFile = false;
-            if (dl.status === 'completed' && dl.destination_path) {
+            if (dl.status === 'conflict') {
+                path = this.conflictPath(dl); isFile = true; // the file that is already there
+            } else if (dl.status === 'completed' && dl.destination_path) {
                 path = dl.destination_path; isFile = true;
             } else if (dl.target_dir) {
                 path = dl.target_dir; isFile = false;
@@ -2081,7 +2158,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         downloadProgress(dl) {
-            if (dl.status === 'completed' || dl.status === 'processing') return 100;
+            if (dl.status === 'completed' || dl.status === 'processing' || dl.status === 'conflict') return 100;
             // total_size/bytes_received only exist after a WS progress event;
             // API rows carry filesize/downloaded_bytes instead.
             var total = dl.total_size || dl.filesize;
@@ -2109,7 +2186,7 @@ document.addEventListener('alpine:init', () => {
                 }
                 return dl.average_speed ? formatSpeed(dl.average_speed) : '-';
             }
-            if (dl.status === 'failed' || dl.status === 'needs_action') {
+            if (dl.status === 'failed' || dl.status === 'needs_action' || dl.status === 'conflict') {
                 var msg = dl.error_message || '';
                 return msg.length > 40 ? msg.slice(0, 37) + '...' : (msg || '-');
             }
@@ -2356,6 +2433,8 @@ document.addEventListener('alpine:init', () => {
                     }
                 } else if (sd.status === 'completed' || sd.status === 'failed' || sd.status === 'cancelled' || sd.status === 'needs_action') {
                     this.loadDownloads();
+                } else if (sd.status === 'conflict') {
+                    this.loadDownloads().then(() => this.offerConflict(this.downloads.find(d => d.id === sd.download_id)));
                 }
             } else if (type === 'realm_updated') {
                 const d = data.data;
