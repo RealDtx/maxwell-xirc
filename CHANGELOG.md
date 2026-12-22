@@ -20,6 +20,11 @@ Notable changes per release. Older releases: see the GitHub release pages.
 - Reconnecting works after the server closes the connection, and dead connections are detected after a timeout.
 - Saving a server while it waits to retry keeps it reconnecting.
 - Typing `/quit` keeps a server disconnected instead of reconnecting after a moment.
+- **Connect** works at once while a server waits for its next attempt, and the page shows "retrying" for it instead of "disconnected".
+- `/nick` with a name that is taken no longer renames you to `yourname_`, and xirc follows changes of its own nick.
+- **Disconnect** stops a connection attempt at once, and a server that stops responding no longer blocks the actions for other servers.
+- A passive download that starts just as xirc is stopped continues after the restart instead of being marked failed.
+- After a crash while copying to another drive, the next attempt reuses the hidden partial copy instead of leaving another one behind.
 - Deleting a server disconnects it and removes it from the status list at once.
 - Login to servers that send the SASL challenge without a colon no longer hangs, and a server that refuses SASL fails the login at once.
 - Invalid parse-pattern regexes are rejected when saved, instead of failing later.
@@ -29,6 +34,7 @@ Notable changes per release. Older releases: see the GitHub release pages.
 
 ### Security
 - **Admin-only events stay with admins:** other users no longer receive them over the WebSocket, and open WebSocket connections close when a user's access ends.
+- **Channel logs** are readable only by the user xirc runs as and its group; an existing log folder is tightened at the next start.
 - **Service passwords are masked** in logs and buffers, and only admins can send messages to network services such as NickServ.
 - **Request bodies are size-limited** and responses carry basic security headers.
 - **Offered file names** from bots are reduced to one safe file name before they touch the disk.
