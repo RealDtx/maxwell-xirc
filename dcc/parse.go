@@ -4,9 +4,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type DCCOffer struct {
@@ -55,8 +57,13 @@ func ParseDCCSend(msg string) (*DCCOffer, error) {
 		return nil, fmt.Errorf("invalid size: %s", matches[5])
 	}
 
+	name, err := safeFilename(matches[2])
+	if err != nil {
+		return nil, err
+	}
+
 	return &DCCOffer{
-		Filename: matches[2],
+		Filename: name,
 		IP:       intToIP(uint32(ipInt)),
 		Port:     port,
 		Size:     size,
@@ -64,6 +71,18 @@ func ParseDCCSend(msg string) (*DCCOffer, error) {
 		Token:    matches[6],
 		SSL:      matches[1] == "SSEND",
 	}, nil
+}
+
+// safeFilename reduces the name a bot offers to one path element. The name is
+// attacker-controlled and is joined onto temp_dir, so this is the only place
+// that decides what may reach the filesystem.
+func safeFilename(name string) (string, error) {
+	base := strings.TrimSpace(path.Base(strings.ReplaceAll(name, `\`, "/")))
+	if base == "" || base == "." || base == ".." || base == "/" || len(base) > 240 ||
+		strings.IndexFunc(base, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("unsafe filename in DCC offer: %q", name)
+	}
+	return base, nil
 }
 
 // PassiveReply is the receiver's answer to a passive offer: the same SEND
