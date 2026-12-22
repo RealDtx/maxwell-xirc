@@ -2,7 +2,7 @@
 
 Notable changes per release. Older releases: see the GitHub release pages.
 
-## [Unreleased]
+## [v0.15.0-beta] - 2026-12-22
 
 ### Added
 - **Ask before overwriting:** when a finished download's name is already taken, xirc asks whether to overwrite or keep both (setting `downloads.on_conflict`: `ask`, `keep_both`, `overwrite`; only admins can overwrite).
