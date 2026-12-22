@@ -6,28 +6,29 @@ Notable changes per release. Older releases: see the GitHub release pages.
 
 ### Added
 - **Ask before overwriting:** when a finished download's name is already taken, xirc asks whether to overwrite or keep both (setting `downloads.on_conflict`: `ask`, `keep_both`, `overwrite`; only admins can overwrite).
-- **Resume interrupted downloads:** a download that breaks off keeps its partial file. Retry, or a restart of xirc, asks the bot to continue from where it stopped (`DCC RESUME`). If the bot does not resume, or the data no longer matches, the download starts over. **Cancel** and deleting a download (or its server) delete the partial file.
+- **Resume interrupted downloads:** a download that breaks off keeps its partial file. Retry, or a restart of xirc, asks the bot to continue from there (`DCC RESUME`). If the bot does not answer, the download starts over; if its data does not match the partial file, that file is deleted and the download fails, so the next Retry starts at the beginning. **Cancel** and deleting a download (or its server) delete the partial file.
 
 ### Changed
 - **Bounded message buffers:** xirc keeps at most 2000 message buffers in memory and at most 64 log files open at once. The least recently active buffers are dropped from memory; their log files stay on disk.
 
 ### Fixed
 - A download whose transfer is truncated or stops making progress is marked failed instead of completed.
-- Moving a finished download never replaces an existing file; the new copy gets a numbered name instead.
+- A finished download never replaces an existing file unless you chose **Overwrite**; an existing file also survives a move that fails halfway.
 - Cancel and Retry pressed close together no longer leave a download in the wrong state, and a cancel made while a bot's offer is being answered sticks.
 - Downloads that fail early (for example an unencrypted offer on an SSL-only network, or too little space in the temporary folder) show the reason instead of hanging.
 - A zip archive larger than the free space is refused instead of filling the disk.
 - Reconnecting works after the server closes the connection, and dead connections are detected after a timeout.
 - Saving a server while it waits to retry keeps it reconnecting.
+- Typing `/quit` keeps a server disconnected instead of reconnecting after a moment.
 - Deleting a server disconnects it and removes it from the status list at once.
 - Login to servers that send the SASL challenge without a colon no longer hangs, and a server that refuses SASL fails the login at once.
 - Invalid parse-pattern regexes are rejected when saved, instead of failing later.
-- Warnings from the download engine (such as dropped events) appear in the UI, and the UI refreshes after a reconnect.
+- Warnings from the download engine (such as a failed extraction) appear in the UI, and the UI refreshes after its connection to xirc was interrupted.
 - Stopping xirc waits for its components but never hangs on exit.
 - Deleting a `needs_action` download works, and the stats-only flag of a download is saved.
 
 ### Security
-- **Admin-only events stay with admins:** WebSocket clients no longer receive admin-only events of other users, and their sockets close when their access ends.
+- **Admin-only events stay with admins:** other users no longer receive them over the WebSocket, and open WebSocket connections close when a user's access ends.
 - **Service passwords are masked** in logs and buffers, and only admins can send messages to network services such as NickServ.
 - **Request bodies are size-limited** and responses carry basic security headers.
 - **Offered file names** from bots are reduced to one safe file name before they touch the disk.
