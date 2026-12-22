@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -142,7 +144,8 @@ func ListSubdirs(root string, depth int) []string {
 
 // copyFile copies src to dst through a hidden temporary file beside dst, so
 // dst stays as it was until the complete copy takes its place.
-// ponytail: a crash mid-copy leaves the ".xirc-*.part" file behind.
+// ponytail: a crash mid-copy leaves the hidden file until that file is moved
+// into the folder again.
 func copyFile(src, dst string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -155,7 +158,12 @@ func copyFile(src, dst string) (err error) {
 	}
 
 	dir := filepath.Dir(dst)
-	out, err := os.CreateTemp(dir, ".xirc-*.part")
+	hidden := hiddenName(src, dir)
+	if _, busy := copying.LoadOrStore(hidden, true); busy {
+		return fmt.Errorf("%s is already being copied", src)
+	}
+	defer copying.Delete(hidden)
+	out, err := createHidden(hidden)
 	if err != nil {
 		return err
 	}
@@ -168,7 +176,7 @@ func copyFile(src, dst string) (err error) {
 	if _, err = io.Copy(out, in); err != nil {
 		return err
 	}
-	// CreateTemp makes private files; keep the source's mode. Best effort:
+	// The file was created private; keep the source's mode. Best effort:
 	// some network mounts refuse chmod.
 	if chmodErr := out.Chmod(info.Mode().Perm()); chmodErr != nil {
 		log.Printf("copying %q: %v", src, chmodErr)
@@ -188,4 +196,30 @@ func copyFile(src, dst string) (err error) {
 		d.Close()
 	}
 	return nil
+}
+
+// hiddenName is where copyFile builds its copy of src in dir. It depends on
+// src alone, so the next attempt after a crash writes over what that one left.
+func hiddenName(src, dir string) string {
+	if abs, err := filepath.Abs(src); err == nil {
+		src = abs
+	}
+	sum := sha256.Sum256([]byte(src))
+	return filepath.Join(dir, fmt.Sprintf(".xirc-%x.part", sum[:8]))
+}
+
+// copying holds the hidden names in use: two moves of one file at once must
+// not write over each other.
+var copying sync.Map
+
+// createHidden creates path anew. A regular file there is what an interrupted
+// copy left; anything else isn't ours, and O_EXCL neither follows nor
+// replaces it.
+func createHidden(path string) (*os.File, error) {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 }
