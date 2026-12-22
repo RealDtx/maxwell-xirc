@@ -738,7 +738,7 @@ func (s *MySQLStore) DeleteSearchResults(serverID int64, channel string) error {
 
 func (s *MySQLStore) GetUnparsedSearchSamples(serverID int64, query string, since time.Time, limit int) ([]SearchResult, error) {
 	rows, err := s.db.Query(
-		`SELECT raw_line, bot_nick, MAX(created_at) as created_at
+		`SELECT raw_line, MIN(bot_nick) AS bot_nick, MAX(created_at) as created_at
 		FROM search_results
 		WHERE search_query=? AND server_id=? AND parsed=0 AND created_at > ?
 		GROUP BY raw_line

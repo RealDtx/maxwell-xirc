@@ -354,3 +354,27 @@ func TestMySQLStore_UpsertIndexedFile_EvictsRotatedPack(t *testing.T) {
 		t.Fatalf("expected bot+pack fully evicted, got %d rows", stats.TotalFiles)
 	}
 }
+
+// MySQL 8 rejects grouped queries that select ungrouped columns
+// (ONLY_FULL_GROUP_BY); MariaDB accepts them.
+func TestMySQLStore_UnparsedSearchSamples(t *testing.T) {
+	store := newTestMySQLStore(t)
+	defer store.Close()
+
+	srv := &Server{Name: "s", Host: "irc.example.com", Port: 6667, Nickname: "n"}
+	if err := store.CreateServer(srv); err != nil {
+		t.Fatalf("CreateServer failed: %v", err)
+	}
+	for _, bot := range []string{"BotB", "BotA"} {
+		if err := store.CreateSearchResult(&SearchResult{ServerID: srv.ID, Channel: "#c", BotNick: bot, RawLine: "same line", SearchQuery: "q"}); err != nil {
+			t.Fatalf("CreateSearchResult failed: %v", err)
+		}
+	}
+	got, err := store.GetUnparsedSearchSamples(srv.ID, "q", time.Now().Add(-24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("GetUnparsedSearchSamples failed: %v", err)
+	}
+	if len(got) != 1 || got[0].RawLine != "same line" || got[0].BotNick != "BotA" {
+		t.Errorf("expected one sample from BotA, got %+v", got)
+	}
+}
