@@ -208,11 +208,16 @@ func TestConflictMarkup(t *testing.T) {
 	dialog := page[start:]
 	dialog = dialog[:strings.Index(dialog, "<!-- /File-exists dialog -->")+1]
 	for _, needed := range []string{
-		`id="conflict-dialog" role="dialog" aria-modal="true" aria-label="File already exists"`,
+		`id="conflict-dialog" role="dialog" aria-modal="true"`,
+		`:aria-label="conflictDialog.path ? 'File already exists' : 'File could not be moved'"`,
 		`@keydown.escape.window="closeConflict()"`,
 		`x-text="conflictDialog.path"`,
 		`deletes the existing file`,
-		`x-show="isAdmin && conflictDialog.canRemember"`,
+		`x-show="isAdmin && conflictDialog.path && conflictDialog.canRemember"`,
+		`x-show="conflictDialog.path">The new file is waiting, because this file is already there:`,
+		`x-show="isAdmin && conflictDialog.path">"Overwrite" deletes the existing file.`,
+		`x-show="!isAdmin && conflictDialog.path"`,
+		`x-text="conflictDialog.path ? 'Keep both' : 'Try again'"`,
 		`Always do this (changes the setting)`,
 		`id="conflict-keep-both"`,
 	} {
@@ -223,7 +228,7 @@ func TestConflictMarkup(t *testing.T) {
 	if strings.Contains(dialog, "x-html") {
 		t.Error("dialog uses x-html")
 	}
-	if !regexp.MustCompile(`(?s)<template x-if="isAdmin">\s*<button class="btn btn-sm btn-danger"[^\n]*resolveConflict\('overwrite'\)[^\n]*>Overwrite</button>\s*</template>`).MatchString(dialog) {
+	if !regexp.MustCompile(`(?s)<template x-if="isAdmin && conflictDialog\.path">\s*<button class="btn btn-sm btn-danger"[^\n]*resolveConflict\('overwrite'\)[^\n]*>Overwrite</button>\s*</template>`).MatchString(dialog) {
 		t.Error("Overwrite is not an admin-only danger button")
 	}
 	for _, needed := range []string{
@@ -239,5 +244,146 @@ func TestConflictMarkup(t *testing.T) {
 		if !strings.Contains(page, needed) {
 			t.Errorf("index.html lacks %s", needed)
 		}
+	}
+}
+
+const moveFailed = "could not move to /srv/media: disk full, file left at /srv/tmp/a.mkv"
+
+func TestConflictFailedMove(t *testing.T) {
+	run := conflictStore(t)
+	run(`rows[1].error_message = '` + moveFailed + `'; app.decideConflict(app.downloads[1]);`)
+	// The message is an error, not the path of an existing file.
+	want(t, run, `[app.conflictDialog.path, app.conflictDialog.error].join('|')`, "|"+moveFailed)
+	run(`app.resolveConflict('overwrite');`)
+	want(t, run, `calls.join()`, "") // there is no file to overwrite
+	run(`app.resolveConflict('keep_both');`)
+	want(t, run, `calls.join()`, "7:keep_both:false")
+
+	run = conflictStore(t)
+	run(`var went = '';
+		app.setView = function() {};
+		app.loadFileRoots = function() { return Promise.resolve(); };
+		app.fileRootsList = ['/srv/Downloads'];
+		app._fmLoadWithWalkUp = function(dir) { went = dir; return Promise.resolve(true); };
+		rows[1].error_message = '` + moveFailed + `';
+		app.openDownloadInFiles(rows[1]);`)
+	want(t, run, `went`, "/srv/Downloads")
+}
+
+// slow makes the resolve request and every list reload wait until released.
+const slow = `var release, loads = [];
+	api.resolveDownload = function(id, action) { calls.push(id + ':' + action); return new Promise(function(r) { release = r; }); };
+	app.loadDownloads = function() { return new Promise(function(r) {
+		loads.push(function(list) { app.downloads = list; r(); }); }); };
+	var ok = {status: 200, ok: true, data: {}};
+	function asked(id, path) { var x = row(id, 'conflict', 'a.mkv'); x.error_message = 'already exists: ' + path; return x; }
+	function question() { var d = app.conflictDialog; return d ? d.id + ' ' + (d.path || d.error) : 'none'; }`
+
+func TestConflictSameRowAsksAgain(t *testing.T) {
+	const again = "7 /srv/other/a.mkv"
+	start := func() func(string) goja.Value {
+		run := conflictStore(t)
+		run(slow)
+		run(`app.decideConflict(app.downloads[1]); app.resolveConflict('overwrite');`)
+		return run
+	}
+	t.Run("event before the response", func(t *testing.T) {
+		run := start()
+		run(`conflictEvent(7);`)
+		run(`loads[0]([rows[0], asked(7, '/srv/other/a.mkv')]);`)
+		run(`release(ok);`)
+		run(`loads[1]([rows[0], asked(7, '/srv/other/a.mkv')]);`)
+		want(t, run, `question()`, again)
+	})
+	t.Run("event during the reload, which is stale", func(t *testing.T) {
+		run := start()
+		run(`release(ok);`)
+		run(`conflictEvent(7);`)
+		run(`loads[0]([rows[0], row(7, 'processing', 'a.mkv')]);`)
+		run(`loads[1]([rows[0], asked(7, '/srv/other/a.mkv')]);`)
+		want(t, run, `question()`, again) // not the other waiting row
+	})
+	t.Run("event during the reload, which finishes last", func(t *testing.T) {
+		run := start()
+		run(`release(ok);`)
+		run(`conflictEvent(7);`)
+		run(`loads[1]([rows[0], asked(7, '/srv/other/a.mkv')]);`)
+		run(`loads[0]([rows[0], asked(7, '/srv/other/a.mkv')]);`)
+		want(t, run, `question()`, again)
+	})
+	t.Run("same failure twice", func(t *testing.T) {
+		run := conflictStore(t)
+		run(`rows[1].error_message = '` + moveFailed + `'; app.decideConflict(rows[1]); app.resolveConflict('keep_both');`)
+		want(t, run, `shown()`, "7")
+	})
+}
+
+func TestConflictDialogClosesWhenRowHandledElsewhere(t *testing.T) {
+	// The real loadDownloads, fed by the fake API.
+	real := `var fresh = factory(); app.loadDownloads = fresh.loadDownloads;
+		app.loadDownloadTargets = function() {}; app._predictDownloadTargets = function() {};
+		api.getDownloads = function() { return Promise.resolve(rows); };
+		app.decideConflict(app.downloads[1]);`
+
+	run := conflictStore(t)
+	run(real)
+	run(`app.loadDownloads();`)
+	want(t, run, `shown()`, "7") // still waiting
+	run(`rows = [row(8, 'conflict', 'b.mkv'), row(7, 'cancelled', 'a.mkv')];
+		app._handleWsEvent({type: 'download_status', data: {download_id: 7, status: 'cancelled'}});`)
+	want(t, run, `shown()`, "none")
+	// Not closed by the user, so the next question may still open.
+	run(`conflictEvent(8);`)
+	want(t, run, `shown()`, "8")
+
+	run = conflictStore(t)
+	run(real)
+	run(`app._handleWsEvent({type: 'download_status', data: {download_id: 7, status: 'processing', phase: 'moving'}});`)
+	want(t, run, `shown()`, "none")
+
+	// Our own decision also reports "processing": keep the dialog until it answers.
+	run = conflictStore(t)
+	run(slow)
+	run(`app.decideConflict(app.downloads[1]); app.resolveConflict('keep_both');
+		app._handleWsEvent({type: 'download_status', data: {download_id: 7, status: 'processing'}});`)
+	want(t, run, `shown()`, "7")
+}
+
+func TestConflictResolveFailsAfterClose(t *testing.T) {
+	run := conflictStore(t)
+	run(slow)
+	run(`app.decideConflict(app.downloads[1]); app.resolveConflict('keep_both'); app.closeConflict();`)
+	run(`release({status: 500, ok: false, data: {error: 'disk on fire'}});`)
+	want(t, run, `[shown(), app.unreadErrors, app.errors[0] && app.errors[0].message].join('|')`,
+		"none|1|a.mkv: disk on fire")
+}
+
+func TestDeleteServerRefusedIsShown(t *testing.T) {
+	run := conflictStore(t)
+	run(`var alerts = [], reloads = 0;
+		function alert(m) { alerts.push(m); }
+		api.deleteServer = function() { return Promise.reject(new Error('downloads of this server are waiting')); };
+		app.loadSettingsData = app.loadServersAndRealms = function() { reloads++; };
+		app.settingsServers = [{id: 1}];
+		app.deleteServer(1);`)
+	want(t, run, `[alerts.join(), app.settingsServers.length, reloads].join('|')`,
+		"Delete failed: downloads of this server are waiting|1|0")
+}
+
+// The server's reason has to reach the caller of a refused DELETE.
+func TestDeleteServerRequestKeepsReason(t *testing.T) {
+	src, err := os.ReadFile("web/js/api.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := goja.New()
+	if _, err := vm.RunString(`var got, window = {};
+		function fetch() { return Promise.resolve({status: 409, ok: false, json: function() { return Promise.resolve({error: 'files are waiting'}); }}); }` +
+		string(src) + `
+		api.deleteServer(1).then(function() { got = 'resolved'; }, function(e) { got = e.message; });`); err != nil {
+		t.Fatal(err)
+	}
+	if got := vm.Get("got").String(); got != "files are waiting" {
+		t.Errorf("got %q", got)
 	}
 }

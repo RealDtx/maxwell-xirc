@@ -2887,28 +2887,28 @@
 
 <!-- File-exists dialog: a finished download whose name is already taken -->
 <template x-if="conflictDialog">
-<div id="conflict-dialog" role="dialog" aria-modal="true" aria-label="File already exists" @keydown.escape.window="closeConflict()"
+<div id="conflict-dialog" role="dialog" aria-modal="true" :aria-label="conflictDialog.path ? 'File already exists' : 'File could not be moved'" @keydown.escape.window="closeConflict()"
      style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
     <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:480px; max-width:90vw; padding:16px; display:flex; flex-direction:column; gap:12px;">
         <div style="display:flex; align-items:center; justify-content:space-between;">
-            <span style="font-weight:600;">File already exists</span>
+            <span style="font-weight:600;" x-text="conflictDialog.path ? 'File already exists' : 'File could not be moved'"></span>
             <button aria-label="Close" title="Decide later (Esc)" @click="closeConflict()" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
         </div>
         <div class="text-sm" style="word-break:break-all;" x-text="conflictDialog.name"></div>
-        <div class="text-sm">The new file is waiting, because this file is already there:</div>
+        <div class="text-sm" x-show="conflictDialog.path">The new file is waiting, because this file is already there:</div>
         <div class="text-sm" style="word-break:break-all; font-family:monospace;" x-text="conflictDialog.path"></div>
-        <div class="text-sm" x-show="isAdmin">"Overwrite" deletes the existing file. "Keep both" stores the new one under another name.</div>
-        <div class="text-sm" x-show="!isAdmin">"Keep both" stores the new file under another name. Only an admin can overwrite.</div>
-        <label class="text-sm" x-show="isAdmin && conflictDialog.canRemember">
+        <div class="text-sm" x-show="isAdmin && conflictDialog.path">"Overwrite" deletes the existing file. "Keep both" stores the new one under another name.</div>
+        <div class="text-sm" x-show="!isAdmin && conflictDialog.path">"Keep both" stores the new file under another name. Only an admin can overwrite.</div>
+        <label class="text-sm" x-show="isAdmin && conflictDialog.path && conflictDialog.canRemember">
             <input type="checkbox" x-model="conflictDialog.remember">
             Always do this (changes the setting)
         </label>
-        <div class="text-sm" role="alert" x-show="conflictDialog.error" style="color:var(--danger);" x-text="conflictDialog.error"></div>
+        <div class="text-sm" role="alert" x-show="conflictDialog.error" style="color:var(--danger); word-break:break-all;" x-text="conflictDialog.error"></div>
         <div style="display:flex; gap:8px; justify-content:flex-end;">
-            <template x-if="isAdmin">
+            <template x-if="isAdmin && conflictDialog.path">
                 <button class="btn btn-sm btn-danger" :disabled="conflictDialog.busy" @click="$event.detail > 1 || resolveConflict('overwrite')">Overwrite</button>
             </template>
-            <button id="conflict-keep-both" class="btn btn-sm btn-primary" :disabled="conflictDialog.busy" @click="resolveConflict('keep_both')">Keep both</button>
+            <button id="conflict-keep-both" class="btn btn-sm btn-primary" :disabled="conflictDialog.busy" @click="resolveConflict('keep_both')" x-text="conflictDialog.path ? 'Keep both' : 'Try again'"></button>
         </div>
     </div>
 </div>

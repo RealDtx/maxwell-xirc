@@ -252,6 +252,8 @@ document.addEventListener('alpine:init', () => {
         // A finished download whose name is taken (status 'conflict').
         conflictDialog: null,  // { id, name, path, remember, canRemember, busy, error }
         _conflictDismissed: false, // closed without a decision: don't open by itself
+        _resolvingId: null,        // row of the last resolve request …
+        _askedAgain: false,        // … and whether it came back with a new question meanwhile
         fileManagerFilter: '',
         fileManagerSort: { col: 'name', dir: 'asc' },
         fileManagerSelected: {},
@@ -1935,6 +1937,7 @@ document.addEventListener('alpine:init', () => {
             } catch (e) {
                 console.error('loadDownloads error', e);
             }
+            this._closeStaleConflict();
             this.loadDownloadTargets();
             this._predictDownloadTargets();
         },
@@ -1999,13 +2002,16 @@ document.addEventListener('alpine:init', () => {
             api.retryDownload(id).catch(e => alert('Retry failed: ' + e.message)).then(() => this.loadDownloads());
         },
 
+        // The file in the way, or '' if the row waits because a move failed.
         conflictPath(dl) {
-            return (dl.error_message || '').replace(/^already exists: /, '');
+            const m = dl.error_message || '';
+            return m.startsWith('already exists: ') ? m.slice('already exists: '.length) : '';
         },
 
         openConflict(dl) {
-            this.conflictDialog = { id: dl.id, name: dl.filename, path: this.conflictPath(dl),
-                remember: false, canRemember: false, busy: false, error: '' };
+            const path = this.conflictPath(dl);
+            this.conflictDialog = { id: dl.id, name: dl.filename, path: path,
+                remember: false, canRemember: false, busy: false, error: path ? '' : (dl.error_message || '') };
             const d = this.conflictDialog;
             if (this.isAdmin) {
                 api.getSettings().then(s => {
@@ -2046,23 +2052,41 @@ document.addEventListener('alpine:init', () => {
             this._conflictDismissed = true;
         },
 
+        // Another tab may have decided or cancelled the row of the open dialog. Not
+        // while our own request runs: that one moves the row on too.
+        _closeStaleConflict() {
+            const d = this.conflictDialog;
+            if (d && !d.busy && !this.downloads.some(x => x.id === d.id && x.status === 'conflict')) this.conflictDialog = null;
+        },
+
         async resolveConflict(action) {
             const d = this.conflictDialog;
-            if (!d || d.busy || (action === 'overwrite' && !this.isAdmin)) return;
+            // Without a path there is no file to overwrite.
+            if (!d || d.busy || (action === 'overwrite' && !(this.isAdmin && d.path))) return;
             d.busy = true;
             d.error = '';
+            this._resolvingId = d.id;
+            this._askedAgain = false;
             const remember = !!(this.isAdmin && d.canRemember && d.remember);
             const res = await api.resolveDownload(d.id, action, remember);
             d.busy = false;
             if (!res.ok && res.status !== 409) {
-                d.error = res.data.error || ('Request failed (' + res.status + ')');
+                const msg = res.data.error || ('Request failed (' + res.status + ')');
+                if (this.conflictDialog === d) d.error = msg;
+                // The dialog was closed meanwhile.
+                else this._addError({ error_type: 'resolve_failed', message: d.name + ': ' + msg, timestamp: new Date().toISOString() });
                 return;
             }
             // An open settings form must not save the old value back.
             if (res.ok && remember && this.systemForm) this.systemForm.downloads.on_conflict = action;
             if (this.conflictDialog === d) this.conflictDialog = null;
             await this.loadDownloads();
-            if (res.ok) this.offerConflict(this.downloads.find(x => x.status === 'conflict' && x.id !== d.id));
+            if (!res.ok) return;
+            // The same row may be back with a new question. If its event has arrived
+            // but this list doesn't show it yet, the event's own reload offers it.
+            const waiting = this.downloads.filter(x => x.status === 'conflict');
+            const same = waiting.find(x => x.id === d.id);
+            if (same || !this._askedAgain) this.offerConflict(same || waiting[0]);
         },
 
         cancelConflict(dl) {
@@ -2090,7 +2114,7 @@ document.addEventListener('alpine:init', () => {
             this.setView('files');
 
             let path = null, isFile = false;
-            if (dl.status === 'conflict') {
+            if (dl.status === 'conflict' && this.conflictPath(dl)) {
                 path = this.conflictPath(dl); isFile = true; // the file that is already there
             } else if (dl.status === 'completed' && dl.destination_path) {
                 path = dl.destination_path; isFile = true;
@@ -2428,12 +2452,14 @@ document.addEventListener('alpine:init', () => {
                     if (dl) {
                         dl.status = 'processing';
                         dl.phase = sd.phase;
+                        this._closeStaleConflict();
                     } else {
                         this.loadDownloads();
                     }
                 } else if (sd.status === 'completed' || sd.status === 'failed' || sd.status === 'cancelled' || sd.status === 'needs_action') {
                     this.loadDownloads();
                 } else if (sd.status === 'conflict') {
+                    if (sd.download_id === this._resolvingId) this._askedAgain = true;
                     this.loadDownloads().then(() => this.offerConflict(this.downloads.find(d => d.id === sd.download_id)));
                 }
             } else if (type === 'realm_updated') {
@@ -3086,7 +3112,8 @@ document.addEventListener('alpine:init', () => {
 
         deleteServer(id) {
             if (!confirm('Delete server?')) return;
-            return api.deleteServer(id).then(() => Promise.all([this.loadSettingsData(), this.loadServersAndRealms()])).catch(console.error);
+            return api.deleteServer(id).then(() => Promise.all([this.loadSettingsData(), this.loadServersAndRealms()]))
+                .catch(e => alert('Delete failed: ' + e.message));
         },
 
         openChannelForm(channel) {
