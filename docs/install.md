@@ -159,6 +159,7 @@ can create one.
 | `TZ` | Container timezone (default `UTC`) |
 | `BIND` | Address the port is published on — `127.0.0.1` (default: only this machine — admin without login — or a reverse proxy on it) or `0.0.0.0` (reachable from the LAN) |
 | `TRUSTED_NETWORKS`, `TRUSTED_ROLE` | See [Users & login](#users--login) |
+| `ALLOWED_HOSTS` | Extra domain names for network login, passed as `auth.allowed_hosts`; see [Which names skip login](#users--login). Empty locks the setting in Settings, as for `TRUSTED_NETWORKS` |
 | `DB_DRIVER`, `DB_DSN` | `mysql` with the bundled MariaDB (default in `.env.example`) or `sqlite`; `DB_DSN` is only needed for `mysql` — see Database below |
 | `COMPOSE_PROFILES` | `mariadb` (default in `.env.example`) starts the bundled `xirc-db` container; empty for SQLite or your own MariaDB/MySQL |
 | `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` | Passwords of the bundled MariaDB — set before the first start |

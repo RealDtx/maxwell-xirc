@@ -36,6 +36,8 @@ services:
       # Mac) hides client IPs — every client would match the gateway.
       - XIRC_AUTH_TRUSTED_NETWORKS=${TRUSTED_NETWORKS:-}
       - XIRC_AUTH_TRUSTED_ROLE=${TRUSTED_ROLE:-admin}
+      # Extra domain names for network login (comma-separated); see docs/install.md.
+      - XIRC_AUTH_ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
       # sqlite (default) or mysql; DSN e.g. xirc:pw@tcp(db:3306)/xirc
       - XIRC_DATABASE_DRIVER=${DB_DRIVER:-sqlite}
       - XIRC_DATABASE_DSN=${DB_DSN:-}
