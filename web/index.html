@@ -20,7 +20,7 @@
 <div class="app">
 
     <!-- Mobile hamburger -->
-    <button class="hamburger-btn"
+    <button class="hamburger-btn" aria-label="Toggle sidebar"
             @click="sidebarOpen = !sidebarOpen">
         <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -38,8 +38,8 @@
 
         <div class="server-tree" x-show="appMode === 'advanced'">
             <div style="display:flex; justify-content:flex-end; gap:6px; padding:0 8px 4px; font-size:11px; opacity:0.5;">
-                <span style="cursor:pointer;" @click="collapseAllServers()" title="Collapse all">▾ all</span>
-                <span style="cursor:pointer;" @click="expandAllServers()" title="Expand all">▸ all</span>
+                <button type="button" style="background:none; border:0; padding:0; margin:0; font:inherit; color:inherit; cursor:pointer;" @click="collapseAllServers()" title="Collapse all" aria-label="Collapse all">▾ all</button>
+                <button type="button" style="background:none; border:0; padding:0; margin:0; font:inherit; color:inherit; cursor:pointer;" @click="expandAllServers()" title="Expand all" aria-label="Expand all">▸ all</button>
             </div>
             <template x-for="server in servers" :key="server.id">
                 <div>
@@ -235,7 +235,7 @@
                 <!-- Header row -->
                 <div class="content-header">
                     <span x-text="activeChannel || 'Search'"></span>
-                    <button class="help-icon" type="button" title="Help" @click="helpShow('search')">ⓘ</button>
+                    <button class="help-icon" type="button" title="Help" aria-label="Help" @click="helpShow('search')">ⓘ</button>
 
                     <!-- Tab row: single-pane mode only, only when channel selected -->
                     <template x-if="activeChannel && channelLayout(channelKey(activeServer, activeChannel)) === 'single'">
@@ -267,13 +267,13 @@
                                 class="btn btn-sm"
                                 :class="channelLayout(channelKey(activeServer, activeChannel)) === 'single' ? 'btn-primary' : ''"
                                 @click="setChannelLayout(channelKey(activeServer, activeChannel), 'single')"
-                                title="Single pane"
+                                title="Single pane" aria-label="Single pane"
                             >⬜</button>
                             <button
                                 class="btn btn-sm"
                                 :class="channelLayout(channelKey(activeServer, activeChannel)) === 'sidebyside' ? 'btn-primary' : ''"
                                 @click="setChannelLayout(channelKey(activeServer, activeChannel), 'sidebyside')"
-                                title="Side by side"
+                                title="Side by side" aria-label="Side by side"
                             >⬛⬛</button>
                         </div>
                     </template>
@@ -358,7 +358,7 @@
                                 <div class="search-bot-warning">
                                     <span>⚠</span>
                                     <span x-text="searchBotWarning"></span>
-                                    <button @click="searchBotWarning = null">&times;</button>
+                                    <button aria-label="Dismiss" @click="searchBotWarning = null">&times;</button>
                                 </div>
                             </template>
                             <template x-if="searchMode === 'live' && searchTargets.length > 0">
@@ -421,7 +421,7 @@
                                                 <td x-text="getServerName(r.server_id)"></td>
                                                 <td x-text="r.channel || '-'"></td>
                                                 <td>
-                                                    <button class="btn btn-sm" x-show="canDownload(r)" @click="copySearchLinks([r])" title="Copy xirc:// link">🔗</button>
+                                                    <button class="btn btn-sm" x-show="canDownload(r)" @click="copySearchLinks([r])" title="Copy xirc:// link" aria-label="Copy xirc:// link">🔗</button>
                                                     <button class="btn btn-sm"
                                                             :class="isDownloadPending(r) && _downloadingKeys[(r.server_id||activeServer)+':'+r.pack_number]==='queued' ? 'btn-success' : 'btn-primary'"
                                                             @click="downloadPack(r)"
@@ -474,7 +474,7 @@
                                                             <td class="text-muted text-xs" style="white-space:nowrap;" :title="fmtDate(rowFirstSeen(r))" x-text="seenLabel(rowFirstSeen(r))"></td>
                                                             <td class="text-muted text-xs" style="white-space:nowrap;" :title="fmtDate(rowLastSeen(r))" x-text="seenLabel(rowLastSeen(r))"></td>
                                                             <td>
-                                                                <button class="btn btn-sm" x-show="canDownload(r)" @click="copySearchLinks([r])" title="Copy xirc:// link">🔗</button>
+                                                                <button class="btn btn-sm" x-show="canDownload(r)" @click="copySearchLinks([r])" title="Copy xirc:// link" aria-label="Copy xirc:// link">🔗</button>
                                                                 <button class="btn btn-sm"
                                                                         :class="isDownloadPending(r) && _downloadingKeys[(r.server_id||activeServer)+':'+r.pack_number]==='queued' ? 'btn-success' : 'btn-primary'"
                                                                         @click="downloadPack(r)"
@@ -526,7 +526,7 @@
                                 <div class="user-list-sidebar" x-show="appMode === 'advanced'">
                                     <div class="user-list-header">
                                         <span>Users</span>
-                                        <button @click="loadUserList(activeServer, activeChannel)" title="Refresh">↺</button>
+                                        <button @click="loadUserList(activeServer, activeChannel)" title="Refresh" aria-label="Refresh">↺</button>
                                     </div>
                                     <div class="user-list-body">
                                         <template x-if="userListLoading[channelKey(activeServer, activeChannel)]">
@@ -601,7 +601,7 @@
                                     <div class="search-bot-warning">
                                         <span>⚠</span>
                                         <span x-text="searchBotWarning"></span>
-                                        <button @click="searchBotWarning = null">&times;</button>
+                                        <button aria-label="Dismiss" @click="searchBotWarning = null">&times;</button>
                                     </div>
                                 </template>
                                 <template x-if="realmSearchCount() > 0">
@@ -682,7 +682,7 @@
                                 <div class="user-list-sidebar" x-show="appMode === 'advanced'">
                                     <div class="user-list-header">
                                         <span>Users</span>
-                                        <button @click="loadUserList(activeServer, downloadChannelForCurrent())" title="Refresh">↺</button>
+                                        <button @click="loadUserList(activeServer, downloadChannelForCurrent())" title="Refresh" aria-label="Refresh">↺</button>
                                     </div>
                                     <div class="user-list-body">
                                         <template x-if="userListLoading[channelKey(activeServer, downloadChannelForCurrent())]">
@@ -762,7 +762,7 @@
                                     <div class="search-bot-warning">
                                         <span>⚠</span>
                                         <span x-text="searchBotWarning"></span>
-                                        <button @click="searchBotWarning = null">&times;</button>
+                                        <button aria-label="Dismiss" @click="searchBotWarning = null">&times;</button>
                                     </div>
                                 </template>
                                 <template x-if="realmSearchCount() > 0">
@@ -858,7 +858,7 @@
                                 <div class="user-list-sidebar" x-show="appMode === 'advanced'">
                                     <div class="user-list-header">
                                         <span>Users</span>
-                                        <button @click="loadUserList(activeServer, currentChannelHasDownloadChannel() ? downloadChannelForCurrent() : activeChannel)" title="Refresh">↺</button>
+                                        <button @click="loadUserList(activeServer, currentChannelHasDownloadChannel() ? downloadChannelForCurrent() : activeChannel)" title="Refresh" aria-label="Refresh">↺</button>
                                     </div>
                                     <div class="user-list-body">
                                         <template x-if="userListLoading[channelKey(activeServer, currentChannelHasDownloadChannel() ? downloadChannelForCurrent() : activeChannel)]">
@@ -900,7 +900,7 @@
                 </details>
                 <div class="content-header">
                     <span>Downloads</span>
-                    <button class="help-icon" type="button" title="Help" @click="helpShow('downloads')">ⓘ</button>
+                    <button class="help-icon" type="button" title="Help" aria-label="Help" @click="helpShow('downloads')">ⓘ</button>
                     <button class="btn btn-sm" style="margin-left:auto" @click="loadDownloads()">Refresh</button>
                 </div>
                 <div class="content-body" style="display:flex; flex-direction:column; gap:0; overflow:hidden;">
@@ -1005,7 +1005,7 @@
                                             <td x-text="fmtDate(dl.created_at)"></td>
                                             <td :title="dlTimeTooltip(dl)" x-text="dlTimeInfo(dl)"></td>
                                             <td style="white-space:nowrap;">
-                                                <button class="btn btn-sm" style="margin-right:6px;vertical-align:middle;" title="Open in Files"
+                                                <button class="btn btn-sm" style="margin-right:6px;vertical-align:middle;" title="Open in Files" aria-label="Open in Files"
                                                         @click="openDownloadInFiles(dl)" x-html="fileIcon({ is_dir: true })"></button>
                                                 <template x-if="dl.status === 'downloading' || dl.status === 'queued'">
                                                     <span>
@@ -1070,7 +1070,7 @@
                         <div class="tab" :class="{ active: settingsTab === 'users' }" @click="settingsTab = 'users'; loadUsers()">Users</div>
                         <div class="tab" x-show="isAdmin" :class="{ active: settingsTab === 'system' }" @click="settingsTab = 'system'; loadSystemSettings()">System</div>
                         <div class="tab" x-show="isAdmin" :class="{ active: settingsTab === 'backup' }" @click="settingsTab = 'backup'; loadServersAndRealms()">Backup</div>
-                        <button class="help-icon" type="button" title="Help" style="margin-left:auto" @click="helpShow('settings-' + settingsTab)">ⓘ</button>
+                        <button class="help-icon" type="button" title="Help" aria-label="Help" style="margin-left:auto" @click="helpShow('settings-' + settingsTab)">ⓘ</button>
                     </div>
 
                     <!-- Servers tab -->
@@ -1413,7 +1413,7 @@
                                     <label>Media root</label>
                                     <div style="display:flex; gap:8px;">
                                         <input type="text" x-model="library.media_root" placeholder="/data/media" style="flex:1;">
-                                        <button @click="openDirPicker(library.media_root, d => library.media_root = d)" class="btn btn-sm">📁</button>
+                                        <button aria-label="Choose folder" @click="openDirPicker(library.media_root, d => library.media_root = d)" class="btn btn-sm">📁</button>
                                     </div>
                                 </div>
                             </div>
@@ -2002,7 +2002,7 @@
                                                         <template x-for="tag in parseTags(p.tags)" :key="tag">
                                                             <span style="display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:10px;background:var(--bg-tertiary);color:var(--text-secondary);font-size:11px;border:1px solid var(--border);">
                                                                 <span x-text="tag"></span>
-                                                                <button @click="removeTag(p, tag)" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:13px;line-height:1;padding:0 1px;">×</button>
+                                                                <button aria-label="Remove tag" @click="removeTag(p, tag)" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:13px;line-height:1;padding:0 1px;">×</button>
                                                             </span>
                                                         </template>
                                                         <!-- Inline tag input -->
@@ -2081,7 +2081,7 @@
                 <summary>Help</summary>
                 <div class="help-body" @click="helpLinkClick($event)" x-html="guide.sections['files'] || ''"></div>
             </details>
-            <h2>File Manager <button class="help-icon" type="button" title="Help" @click="helpShow('files')">ⓘ</button></h2>
+            <h2>File Manager <button class="help-icon" type="button" title="Help" aria-label="Help" @click="helpShow('files')">ⓘ</button></h2>
             <div style="display:flex;gap:1rem;flex:1;overflow:hidden;">
                 <!-- Dir list (left) -->
                 <div style="width:12rem;flex-shrink:0;">
@@ -2222,7 +2222,7 @@
                                                     <span x-show="isAdmin" style="display:inline-flex;gap:4px;align-items:center;">
                                                         <button class="btn btn-sm" @click.stop="fmStartRename(entry)"
                                                                 :disabled="!rootWritable(fileManagerDir)"
-                                                                :title="!rootWritable(fileManagerDir) ? 'Read-only: ' + fileManagerDir : 'Rename'">✎</button>
+                                                                :title="!rootWritable(fileManagerDir) ? 'Read-only: ' + fileManagerDir : 'Rename'" :aria-label="!rootWritable(fileManagerDir) ? 'Read-only: ' + fileManagerDir : 'Rename'">✎</button>
                                                         <select class="fm-move-select" style="max-width:120px;"
                                                                 @change="fmMove([entry.name], $event.target.value); $event.target.value = ''"
                                                                 :disabled="!rootWritable(fileManagerDir)"
@@ -2252,7 +2252,7 @@
 
         <!-- Stats view -->
         <div x-show="activeView === 'stats'" class="p-4 overflow-auto">
-            <h2>Download Statistics <button class="help-icon" type="button" title="Help" @click="helpShow('stats')">ⓘ</button></h2>
+            <h2>Download Statistics <button class="help-icon" type="button" title="Help" aria-label="Help" @click="helpShow('stats')">ⓘ</button></h2>
             <details class="help" data-help="stats" :open="helpIsOpen('stats')" @toggle="helpToggled('stats', $event.target.open)">
                 <summary>Help</summary>
                 <div class="help-body" @click="helpLinkClick($event)" x-html="guide.sections['stats'] || ''"></div>
@@ -2419,7 +2419,7 @@
                 </details>
                 <div class="content-header">
                     <span>Overview</span>
-                    <button class="help-icon" type="button" title="Help" @click="helpShow('overview')">ⓘ</button>
+                    <button class="help-icon" type="button" title="Help" aria-label="Help" @click="helpShow('overview')">ⓘ</button>
                 </div>
                 <div class="content-body" style="overflow-y:auto; flex:1;">
 
@@ -2607,7 +2607,7 @@
 
 <!-- Disk Usage Modal -->
 <template x-if="usage">
-<div @keydown.escape.window="usage = null" @click.self="usage = null"
+<div role="dialog" aria-modal="true" aria-label="Disk usage" @keydown.escape.window="usage = null" @click.self="usage = null"
      style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
     <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:640px; max-width:94vw; max-height:85vh; display:flex; flex-direction:column; overflow:hidden;">
         <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between;">
@@ -2615,7 +2615,7 @@
             <span class="text-muted" style="font-size:12px; margin-left:auto; margin-right:12px;"
                   x-show="diskStats.length > 0"
                   x-text="diskStats.length > 0 ? diskStats[0].free_gb.toFixed(1) + ' GB free of ' + diskStats[0].total_gb.toFixed(1) + ' GB' : ''"></span>
-            <button @click="usage = null" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
+            <button aria-label="Close" @click="usage = null" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
         </div>
         <div style="padding:10px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <button class="btn btn-sm" :disabled="!usage.parent" @click="openUsage(usage.parent)">.. (up)</button>
@@ -2672,14 +2672,14 @@
 </template>
 
 <!-- Directory Picker Modal -->
-<div @keydown.escape.window="cancelDirPicker()"
+<div role="dialog" aria-modal="true" aria-label="Select directory" @keydown.escape.window="cancelDirPicker()"
      style="display:none; position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); align-items:center; justify-content:center;"
      :style="{ display: dirPickerOpen ? 'flex' : 'none' }">
     <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:480px; max-width:90vw; max-height:70vh; display:flex; flex-direction:column; overflow:hidden;">
         <!-- Modal header -->
         <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between;">
             <span style="font-size:14px; font-weight:600;">Select Directory</span>
-            <button @click="cancelDirPicker()" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
+            <button aria-label="Close" @click="cancelDirPicker()" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:18px; line-height:1; padding:0 4px;">×</button>
         </div>
 
         <!-- Breadcrumb / current path -->
@@ -2714,7 +2714,7 @@
 </div>
 
     <!-- Login / first-admin overlay -->
-    <div :style="{ display: authMode ? 'flex' : 'none' }" x-cloak
+    <div :style="{ display: authMode ? 'flex' : 'none' }" x-cloak role="dialog" aria-modal="true" :aria-label="authMode === 'setup' ? 'Create admin account' : 'Sign in'"
          style="position:fixed; inset:0; z-index:10000; background:var(--bg-primary,#12121c); display:flex; align-items:center; justify-content:center; padding:16px;">
         <form @submit.prevent="submitAuth()"
               style="background:var(--bg-secondary,#1e1e2e); border-radius:8px; padding:32px; width:100%; max-width:360px; box-shadow:0 8px 32px rgba(0,0,0,0.5);">
@@ -2744,7 +2744,7 @@
     </div>
 
     <!-- Startup wizard overlay -->
-    <div :style="{ display: setupRequired ? 'flex' : 'none' }"
+    <div :style="{ display: setupRequired ? 'flex' : 'none' }" role="dialog" aria-modal="true" aria-label="Setup required"
          style="position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.85); align-items:center; justify-content:center;">
         <div style="background:var(--bg-secondary,#1e1e2e); border-radius:8px; padding:32px; max-width:560px; width:100%; box-shadow:0 8px 32px rgba(0,0,0,0.5);">
             <h2 style="margin:0 0 8px; font-size:18px;">Setup Required</h2>
@@ -2780,7 +2780,7 @@
     <div :style="{ display: setupBanner ? 'block' : 'none' }"
          style="position:fixed; top:0; left:0; right:0; z-index:9998; background:#1a5c2a; color:#fff; padding:10px 20px; font-size:13px; text-align:center;">
         Setup complete — restart maXwell IRC for changes to take effect.
-        <button @click="setupBanner=false" style="margin-left:12px; background:transparent; border:none; color:#fff; cursor:pointer; font-size:16px;">×</button>
+        <button aria-label="Dismiss" @click="setupBanner=false" style="margin-left:12px; background:transparent; border:none; color:#fff; cursor:pointer; font-size:16px;">×</button>
     </div>
 
 <!-- File viewer: floating window (drag the title bar, resize from the corner) -->
@@ -2795,7 +2795,7 @@
                 <span x-text="fmViewer.name" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
                 <a class="btn btn-sm" :href="fmViewer.download">⬇ Download</a>
                 <button class="btn btn-sm" @click="fmViewer.max = !fmViewer.max" :title="fmViewer.max ? 'Restore' : 'Maximize'" x-text="fmViewer.max ? '❐' : '⤢'"></button>
-                <button class="btn btn-sm" @click="fmCloseViewer()" title="Close">×</button>
+                <button class="btn btn-sm" @click="fmCloseViewer()" title="Close" aria-label="Close">×</button>
             </div>
             <div x-show="fmViewer.error" class="fm-viewer-error">
                 Your browser can't play this format. Download it and use a desktop player (e.g. VLC).
@@ -2850,7 +2850,7 @@
 </template>
 
 <!-- Extract dialog -->
-<div x-show="fmExtractDialog" x-cloak @keydown.escape.window="fmExtractDialog = null"
+<div role="dialog" aria-modal="true" aria-label="Extract archive" x-show="fmExtractDialog" x-cloak @keydown.escape.window="fmExtractDialog = null"
      style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
     <template x-if="fmExtractDialog">
         <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:420px; max-width:90vw; padding:16px; display:flex; flex-direction:column; gap:12px;">
@@ -2869,7 +2869,7 @@
 </div>
 
 <!-- Copy-links fallback (clipboard API unavailable on plain http) -->
-<div x-show="linksCopyText" x-cloak @keydown.escape.window="linksCopyText = null"
+<div role="dialog" aria-modal="true" aria-label="Copy these links" x-show="linksCopyText" x-cloak @keydown.escape.window="linksCopyText = null"
      style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
     <template x-if="linksCopyText">
         <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:640px; max-width:95vw; padding:16px; display:flex; flex-direction:column; gap:12px;">
@@ -2887,7 +2887,7 @@
         <div class="bot-debug-header">
             <strong x-text="botDebug.bot"></strong>
             <span class="text-xs" style="color:var(--text-muted);" x-text="getServerName(botDebug.server_id) + ' · debug'"></span>
-            <button class="btn btn-sm" style="margin-left:auto;" title="Reload" @click="loadChannelMessages(botDebug.server_id, botDebug.bot)">↺</button>
+            <button class="btn btn-sm" style="margin-left:auto;" title="Reload" aria-label="Reload" @click="loadChannelMessages(botDebug.server_id, botDebug.bot)">↺</button>
             <button class="btn btn-sm" title="Close (Esc)" aria-label="Close" @click="botDebug = null">&times;</button>
         </div>
         <div class="bot-debug-log">
@@ -2906,11 +2906,11 @@
 </template>
 
 <!-- Quick add: irc:// link -> server + realm -->
-<div x-show="quickAdd.open" x-cloak @keydown.escape.window="quickAdd.open = false"
+<div role="dialog" aria-modal="true" aria-label="Quick add" x-show="quickAdd.open" x-cloak @keydown.escape.window="quickAdd.open = false"
      style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
     <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:520px; max-width:95vw; padding:16px; display:flex; flex-direction:column; gap:10px;">
         <div style="display:flex; justify-content:space-between;"><strong>Quick add</strong>
-            <button class="btn btn-sm" @click="quickAdd.open = false">&times;</button></div>
+            <button class="btn btn-sm" aria-label="Close" @click="quickAdd.open = false">&times;</button></div>
         <input type="text" x-model="quickAdd.url" placeholder="irc://irc.example.net/#channel  or  /msg Bot xdcc send #1" @keydown.enter="quickAddIrc()">
         <template x-if="quickAddIsMsg()">
             <div style="display:flex; gap:8px; align-items:center;">
@@ -2938,11 +2938,11 @@
 </div>
 
 <!-- Add links: paste/preview/queue + direct download -->
-<div x-show="addLinks.open" x-cloak @keydown.escape.window="addLinks.open = false"
+<div role="dialog" aria-modal="true" aria-label="Add links" x-show="addLinks.open" x-cloak @keydown.escape.window="addLinks.open = false"
      style="position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center;">
     <div style="background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; width:900px; max-width:95vw; max-height:90vh; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px;">
         <div style="display:flex; justify-content:space-between;"><strong>Add links</strong>
-            <button class="btn btn-sm" @click="addLinks.open = false">&times;</button></div>
+            <button class="btn btn-sm" aria-label="Close" @click="addLinks.open = false">&times;</button></div>
 
         <textarea rows="6" x-model="addLinks.text" placeholder="Paste xirc:// links — any text around them is ignored"
                   style="width:100%; font-family:monospace; font-size:12px;"></textarea>
@@ -3012,7 +3012,7 @@
 
 <!-- Pattern Trainer Modal -->
 <div
-    x-show="patternTrainer.open"
+    x-show="patternTrainer.open" role="dialog" aria-modal="true" aria-label="Pattern trainer"
     x-cloak
     style="position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9000;display:flex;align-items:center;justify-content:center;"
     @click.self="closeTrainer()"
@@ -3026,7 +3026,7 @@
                     &mdash; will only apply to searches in this channel
                 </div>
             </div>
-            <button @click="closeTrainer()" style="background:none;border:none;color:var(--text-muted);font-size:20px;cursor:pointer;">✕</button>
+            <button aria-label="Close" @click="closeTrainer()" style="background:none;border:none;color:var(--text-muted);font-size:20px;cursor:pointer;">✕</button>
         </div>
 
         <p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">
@@ -3067,7 +3067,7 @@
                         >
                             <span x-text="ann.label + ': ' + patternTrainer.rawLine.substring(ann.start, ann.end)"></span>
                             <button
-                                @click="removeTrainerAnnotation(idx)"
+                                aria-label="Remove annotation" @click="removeTrainerAnnotation(idx)"
                                 style="background:none;border:none;color:#fff;cursor:pointer;font-size:14px;padding:0;line-height:1;"
                             >×</button>
                         </span>
@@ -3121,7 +3121,7 @@
 
 <!-- Export Patterns Modal -->
 <div
-    x-show="exportPatternsDialog.open"
+    x-show="exportPatternsDialog.open" role="dialog" aria-modal="true" aria-label="Export parse patterns"
     x-cloak
     style="position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9000;display:flex;align-items:center;justify-content:center;"
     @click.self="closeExportPatternsDialog()"
@@ -3129,7 +3129,7 @@
     <div style="background:var(--bg-secondary,#1e2029);border-radius:8px;padding:24px;width:min(700px,95vw);max-height:90vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.5);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
             <h3 style="margin:0;font-size:16px;">Export Patterns (JSON)</h3>
-            <button @click="closeExportPatternsDialog()" style="background:none;border:none;color:var(--text-muted);font-size:20px;cursor:pointer;">✕</button>
+            <button aria-label="Close" @click="closeExportPatternsDialog()" style="background:none;border:none;color:var(--text-muted);font-size:20px;cursor:pointer;">✕</button>
         </div>
 
         <p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">
