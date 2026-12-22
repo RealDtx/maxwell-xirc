@@ -23,10 +23,13 @@ func MoveFile(srcPath, destDir string) (string, error) {
 	}
 
 	filename := filepath.Base(srcPath)
-	destPath := filepath.Join(destDir, filename)
+	destPath, err := freePath(destDir, filename)
+	if err != nil {
+		return "", err
+	}
 
 	// Try atomic rename first
-	err := os.Rename(srcPath, destPath)
+	err = os.Rename(srcPath, destPath)
 	if err == nil {
 		return destPath, nil
 	}
@@ -50,6 +53,24 @@ func MoveFile(srcPath, destDir string) (string, error) {
 		return destPath, fmt.Errorf("removing source after copy: %w", err)
 	}
 	return destPath, nil
+}
+
+// freePath returns dir/name, or dir/"stem (n)ext" when that name is taken, so
+// a move never replaces a file the user already has.
+// ponytail: Lstat-then-Rename is racy against another writer in the same
+// folder; renameat2(RENAME_NOREPLACE) if that ever matters.
+func freePath(dir, name string) (string, error) {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	p := filepath.Join(dir, name)
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(p); os.IsNotExist(err) {
+			return p, nil
+		} else if err != nil {
+			return "", err
+		}
+		p = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, n, ext))
+	}
 }
 
 // DefaultSubdirDepth and MaxSubdirDepth bound how many folder levels below a

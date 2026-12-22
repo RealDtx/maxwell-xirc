@@ -978,7 +978,12 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	// fall back to the downloads dir and record why on the download.
 	moveNote := ""
 	if destDir != "" {
-		if moved, err := routing.MoveFile(destPath, destDir); err != nil {
+		if moved, err := routing.MoveFile(destPath, destDir); err != nil && moved != "" {
+			// The copy worked and only removing the temp file failed: the
+			// destination is valid, so don't copy the file a second time.
+			log.Printf("download %d: copied to %s but temp file not removed: %v", downloadID, moved, err)
+			finalPath = moved
+		} else if err != nil {
 			log.Printf("routing move failed for download %d: %v", downloadID, err)
 			moveNote = fmt.Sprintf("could not move to %s: %v", destDir, fscheck.Describe(err, destDir))
 			if fallback := e.downloadsDir(); fallback != "" && filepath.Clean(fallback) != filepath.Clean(destDir) {
