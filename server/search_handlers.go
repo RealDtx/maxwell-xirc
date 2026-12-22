@@ -260,6 +260,10 @@ func (s *Server) handleCreateParsePattern(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if err := validPatternRegex(p.Regex); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	p.Enabled = true
 	if err := s.store.CreateParsePattern(&p); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -289,6 +293,10 @@ func (s *Server) handleParsePatternByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if err := validPatternRegex(p.Regex); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	p.ID = id
 	if err := s.store.UpdateParsePattern(&p); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -362,6 +370,16 @@ func (s *Server) handleGetUnmatchedSamples(w http.ResponseWriter, r *http.Reques
 // patterns. Go's regexp uses RE2 (linear time) so ReDoS is not a real risk,
 // but oversized patterns still waste memory and slow every parse cycle.
 const maxPatternRegexLen = 1024
+
+func validPatternRegex(re string) error {
+	if len(re) > maxPatternRegexLen {
+		return fmt.Errorf("regex exceeds %d chars", maxPatternRegexLen)
+	}
+	if _, err := regexp.Compile(re); err != nil {
+		return fmt.Errorf("invalid regex: %w", err)
+	}
+	return nil
+}
 
 // maxImportBodyBytes caps the request body to prevent memory exhaustion from
 // thousands of patterns in a single import.

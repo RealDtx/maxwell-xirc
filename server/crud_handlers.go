@@ -1,7 +1,9 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path"
 	"strconv"
@@ -306,12 +308,12 @@ func (s *Server) handleDeleteRealm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	realm, err := s.store.GetRealm(id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "realm not found")
 		return
 	}
-	if realm == nil {
-		writeError(w, http.StatusNotFound, "realm not found")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := s.store.DeleteRealm(id); err != nil {
