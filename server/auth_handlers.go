@@ -139,6 +139,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			log.Printf("logout: delete session failed: %v", err)
 		}
 	}
+	if p := principalFrom(r.Context()); p != nil {
+		s.wsHub.Kick(p.UserID)
+	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: s.auth.cookiePath, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -320,7 +323,9 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Role or password change: revoke sessions so it applies immediately.
-		if err := s.store.DeleteUserSessions(u.ID); err != nil {
+		err := s.store.DeleteUserSessions(u.ID)
+		s.wsHub.Kick(u.ID)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -334,6 +339,7 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.wsHub.Kick(id)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

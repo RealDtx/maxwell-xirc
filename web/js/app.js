@@ -2240,10 +2240,11 @@ document.addEventListener('alpine:init', () => {
         },
 
         _scheduleWsRetry() {
-            if (this.wsRetryTimer) return;
+            // Logged out: init() connects again after the next login.
+            if (this.wsRetryTimer || !this.me) return;
             this.wsRetryTimer = setTimeout(() => {
                 this.wsRetryTimer = null;
-                this.wsConnect();
+                if (this.me) this.wsConnect();
             }, 5000);
         },
 

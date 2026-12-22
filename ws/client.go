@@ -15,15 +15,21 @@ const (
 
 // ServeClient handles a single WebSocket connection.
 // It registers with the hub, reads incoming messages (for future use),
-// and writes outgoing events from the hub.
-func ServeClient(hub *Hub, conn *websocket.Conn) {
+// and writes outgoing events from the hub until Hub.Kick(userID).
+// stillValid is asked once after registering: access that ended during the
+// upgrade came before any Kick could reach this client.
+func ServeClient(hub *Hub, conn *websocket.Conn, userID int64, admin bool, stillValid func() bool) {
 	sendCh := make(chan []byte, 256)
-	hub.Register(sendCh)
+	done := hub.Register(sendCh, userID, admin)
 
 	defer func() {
 		hub.Unregister(sendCh)
 		conn.Close()
 	}()
+	if !stillValid() {
+		return
+	}
+	conn.SetReadLimit(4096) // clients never send anything
 
 	// Reader goroutine — reads and discards (or handles future commands)
 	go func() {
@@ -46,10 +52,15 @@ func ServeClient(hub *Hub, conn *websocket.Conn) {
 
 	for {
 		select {
-		case msg, ok := <-sendCh:
-			if !ok {
-				conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return
+		case <-done:
+			conn.SetWriteDeadline(time.Now().Add(writeWait))
+			conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "access ended"))
+			return
+		case msg := <-sendCh:
+			select {
+			case <-done:
+				continue // kicked: send nothing that is still buffered
+			default:
 			}
 			conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
