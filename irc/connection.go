@@ -536,7 +536,7 @@ func (c *Connection) SendMessage(target, message string) error {
 	}
 	shown := message // what may be logged and echoed
 	if IsService(target) {
-		shown = maskSecrets(message)
+		shown = maskSecrets(message, true)
 	}
 	debug.Debugf("irc: SendMessage target=%s msg=%.50q", target, shown)
 	client.Privmsg(target, message)
@@ -572,6 +572,12 @@ func (c *Connection) SendRaw(raw string) error {
 		return fmt.Errorf("not connected to server %d", c.server.ID)
 	}
 	line := expandClientAlias(raw)
+	verb, _, _ := strings.Cut(line, " ")
+	quit := strings.EqualFold(verb, "QUIT")
+	if quit {
+		// Before sending: the server hangs up at once and the loop must know why.
+		c.stopOnce.Do(func() { close(c.stopCh) })
+	}
 	client.SendLine(line)
 	c.bus.Publish(Event{
 		Type:      EventIRCMessage,
@@ -580,9 +586,12 @@ func (c *Connection) SendRaw(raw string) error {
 		Timestamp: time.Now().Format(time.RFC3339Nano),
 		Data: map[string]string{
 			"type":    "sent",
-			"message": "-> " + maskSecrets(line),
+			"message": "-> " + maskSecrets(line, addressesService(line)),
 		},
 	})
+	if quit {
+		c.Disconnect()
+	}
 	return nil
 }
 
@@ -603,12 +612,33 @@ var secretKeywords = map[string]bool{
 	"PASSWORD": true, "PASS": true, "OPER": true, "LOGIN": true, "AUTH": true, "AUTHENTICATE": true,
 }
 
+// nickservShortForms are NickServ's other password commands. They are ordinary
+// words elsewhere, so they only count in a message to a service.
+var nickservShortForms = map[string]bool{"ID": true, "GROUP": true}
+
+// addressesService reports whether a raw line talks to a network service.
+func addressesService(line string) bool {
+	f := strings.Fields(line)
+	if len(f) < 2 {
+		return false
+	}
+	switch strings.ToUpper(f[0]) {
+	case "PRIVMSG", "NOTICE", "SQUERY":
+		return IsService(f[1])
+	case "NS": // server alias for NickServ
+		return true
+	}
+	return IsService(f[0]) // NICKSERV …
+}
+
 // maskSecrets replaces the arguments after the first secret keyword with
-// "****" so echoed commands never put passwords in buffers or logs.
-func maskSecrets(line string) string {
+// "****" so echoed commands never put passwords in buffers or logs. service
+// says the line goes to a network service.
+func maskSecrets(line string, service bool) string {
 	words := strings.Split(line, " ")
 	for i, w := range words {
-		if secretKeywords[strings.ToUpper(strings.TrimPrefix(w, ":"))] && i < len(words)-1 {
+		k := strings.ToUpper(strings.TrimPrefix(w, ":"))
+		if (secretKeywords[k] || service && nickservShortForms[k]) && i < len(words)-1 {
 			return strings.Join(append(words[:i+1:i+1], "****"), " ")
 		}
 	}

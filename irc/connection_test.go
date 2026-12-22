@@ -467,6 +467,12 @@ func TestSendRaw_SendsEchoesAndMasks(t *testing.T) {
 		{"PRIVMSG NickServ :REGISTER pw a@b.c", "PRIVMSG NickServ :REGISTER pw a@b.c", "PRIVMSG NickServ :REGISTER ****"},
 		{"ns set password new1", "ns set password new1", "ns set password ****"},
 		{"WHOIS someone", "WHOIS someone", "WHOIS someone"},
+		{"ns id changeme", "ns id changeme", "ns id ****"},
+		{"NICKSERV GROUP mynick changeme", "NICKSERV GROUP mynick changeme", "NICKSERV GROUP ****"},
+		{"msg NickServ id changeme", "PRIVMSG NickServ :id changeme", "PRIVMSG NickServ :id ****"},
+		{"PRIVMSG nickserv@services.example.org :ID changeme", "PRIVMSG nickserv@services.example.org :ID changeme", "PRIVMSG nickserv@services.example.org :ID ****"},
+		{"PRIVMSG #chan :my id is 5", "PRIVMSG #chan :my id is 5", "PRIVMSG #chan :my id is 5"},
+		{"msg ExampleBot group 5 files", "PRIVMSG ExampleBot :group 5 files", "PRIVMSG ExampleBot :group 5 files"},
 	}
 	for _, tc := range cases {
 		rec.lines = nil

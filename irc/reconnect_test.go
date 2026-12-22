@@ -1,6 +1,7 @@
 package irc
 
 import (
+	"bufio"
 	"errors"
 	"net"
 	"strings"
@@ -101,5 +102,85 @@ func TestNickReadWhileRenaming(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("nick = %q after 20 collisions, want %q", c.Nick(), want)
 		}
+	}
+}
+
+// A QUIT typed by the user ends the connection; it is not a hang-up to repair.
+func TestRawQuitStaysDisconnected(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		quit bool
+	}{
+		{"  quit :see you", true},
+		{"QUIT", true},
+		{"PRIVMSG #a :quit", false},
+	} {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns := make(chan struct{}, 10)
+		got := make(chan string, 20)
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				conns <- struct{}{}
+				go func() {
+					defer c.Close()
+					c.Write([]byte(":srv 001 n :hi\r\n"))
+					for sc := bufio.NewScanner(c); sc.Scan(); {
+						line := sc.Text()
+						if strings.HasPrefix(strings.ToUpper(line), "NICK ") || strings.HasPrefix(line, "USER ") {
+							continue
+						}
+						got <- line
+						if strings.HasPrefix(strings.ToUpper(line), "QUIT") {
+							c.Write([]byte("ERROR :Closing Link\r\n"))
+							return
+						}
+					}
+				}()
+			}
+		}()
+		a := l.Addr().(*net.TCPAddr)
+		c := NewConnection(&db.Server{ID: 1, Name: "s", Host: "127.0.0.1", Port: a.Port, Nickname: "n"}, nil, NewEventBus())
+		c.backoff = []time.Duration{20 * time.Millisecond}
+		if err := c.Connect(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(2 * time.Second); c.Status() != StatusConnected; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("not connected")
+			}
+		}
+		<-conns
+		if err := c.SendRaw(tc.raw); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case line := <-got:
+			if want := strings.TrimSpace(tc.raw); line != want {
+				t.Errorf("%q: server got %q first, want %q", tc.raw, line, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%q: nothing reached the server", tc.raw)
+		}
+		select {
+		case <-conns:
+			t.Errorf("%q: reconnected", tc.raw)
+		case <-time.After(300 * time.Millisecond):
+		}
+		want := StatusConnected
+		if tc.quit {
+			want = StatusDisconnected
+		}
+		if s := c.Status(); s != want {
+			t.Errorf("%q: status %s, want %s", tc.raw, s, want)
+		}
+		c.Disconnect()
+		l.Close()
 	}
 }

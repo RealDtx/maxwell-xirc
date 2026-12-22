@@ -31,6 +31,9 @@ func TestSendMessage_MasksServicePasswords(t *testing.T) {
 		{"nickserv@services.example.org", "identify me changeme", "identify ****"},
 		{"ExampleBot,ChanServ", "IDENTIFY #c changeme", "IDENTIFY ****"},
 		{"ExampleBot", "how do I identify files", "how do I identify files"},
+		{"NickServ", "ID changeme", "ID ****"},
+		{"NickServ", "group mynick changeme", "group ****"},
+		{"#chan", "what is your id number", "what is your id number"},
 	}
 	for _, tc := range cases {
 		wire.sent = nil
