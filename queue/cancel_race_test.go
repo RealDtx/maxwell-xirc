@@ -360,3 +360,39 @@ func TestOfferSaveErrorFailsDownload(t *testing.T) {
 		t.Errorf("sent %q, want the next pack requested", got)
 	}
 }
+
+// A passive offer is answered off the event loop, so a cancel can land while
+// that is still running, before the transfer is registered.
+func TestCancelWhileAnsweringPassiveOffer(t *testing.T) {
+	r := newRaceRig(t)
+	r.e.SetPassive("41000-41050", "127.0.0.1")
+	a := r.add(1, "a.bin")
+	r.e.queue.Update(a.ID, func(d *db.Download) bool { d.Status = "downloading"; return true })
+	if err := r.e.Cancel(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.sent() // the XDCC CANCEL
+
+	done := make(chan struct{})
+	r.e.wg.Add(1)
+	go func() {
+		defer close(done)
+		r.e.startTransfer(a, "Bot", &dcc.DCCOffer{Filename: "a.bin", Size: 5, Passive: true, Token: "7"},
+			filepath.Join(t.TempDir(), "a.bin"), "41000-41050")
+	}()
+	reply := strings.Fields(strings.Trim(<-r.lines, "\x01")) // DCC SEND file ip port size token
+	addr := net.JoinHostPort("127.0.0.1", reply[4])
+	select {
+	case <-done:
+		if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+			c.Close()
+			t.Error("listener of the cancelled transfer is still open")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("cancelled passive transfer is still waiting for the bot")
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close() // hang up, or the listener waits two minutes
+		}
+		<-done
+	}
+}
