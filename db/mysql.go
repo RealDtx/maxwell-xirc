@@ -537,9 +537,9 @@ func (s *MySQLStore) GetDownloads(status string) ([]Download, error) {
 	var rows *sql.Rows
 	var err error
 	if status != "" {
-		rows, err = s.db.Query(query+" WHERE status=? ORDER BY created_at DESC", status)
+		rows, err = s.db.Query(query+" WHERE status=? ORDER BY created_at DESC, id DESC", status)
 	} else {
-		rows, err = s.db.Query(query + " ORDER BY created_at DESC")
+		rows, err = s.db.Query(query + " ORDER BY created_at DESC, id DESC")
 	}
 	if err != nil {
 		return nil, err

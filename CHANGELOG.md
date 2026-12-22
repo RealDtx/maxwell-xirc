@@ -26,6 +26,7 @@ Notable changes per release. Older releases: see the GitHub release pages.
 - A passive download that starts just as xirc is stopped continues after the restart instead of being marked failed.
 - After a crash while copying to another drive, the next attempt reuses the hidden partial copy instead of leaving another one behind.
 - Deleting a server disconnects it and removes it from the status list at once.
+- Downloads queued in the same second start in the order they were added; on MariaDB/MySQL the last one used to start first.
 - Login to servers that send the SASL challenge without a colon no longer hangs, and a server that refuses SASL fails the login at once.
 - Invalid parse-pattern regexes are rejected when saved, instead of failing later.
 - Warnings from the download engine (such as a failed extraction) appear in the UI, and the UI refreshes after its connection to xirc was interrupted.

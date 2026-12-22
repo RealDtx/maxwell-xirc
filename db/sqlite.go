@@ -291,9 +291,9 @@ func (s *SQLiteStore) GetDownloads(status string) ([]Download, error) {
 	var err error
 	query := "SELECT id, server_id, channel, bot_nick, pack_number, filename, filesize, downloaded_bytes, status, destination_path, error_message, peak_speed, average_speed, started_at, completed_at, created_at, stats_only, auto_extract, target_dir, auto_subdir, expected_filename, via_ssl FROM downloads"
 	if status != "" {
-		rows, err = s.db.Query(query+" WHERE status=? ORDER BY created_at DESC", status)
+		rows, err = s.db.Query(query+" WHERE status=? ORDER BY created_at DESC, id DESC", status)
 	} else {
-		rows, err = s.db.Query(query + " ORDER BY created_at DESC")
+		rows, err = s.db.Query(query + " ORDER BY created_at DESC, id DESC")
 	}
 	if err != nil {
 		return nil, err
