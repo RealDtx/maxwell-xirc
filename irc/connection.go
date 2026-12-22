@@ -55,6 +55,9 @@ type Connection struct {
 	joined                    map[string]bool            // lowercased channels we are in, from our own JOIN/PART/KICK
 	backoff                   []time.Duration            // reconnectBackoff; a field so tests can shorten it
 	newClient                 func(*db.Server) IRCClient // newIRCClient; a field so tests can inject one
+	// retry is set while the connect loop waits before its next attempt;
+	// Connect ends the wait by closing it.
+	retry chan struct{}
 
 	// pubMu serialises each status change with its event, so events arrive in
 	// the order of the states.
@@ -64,6 +67,7 @@ type Connection struct {
 
 // ConnectionStatusEvent is the Data payload for EventConnectionStatus events.
 type ConnectionStatusEvent struct {
+	Retrying       bool       `json:"retrying"` // waiting to retry, see Connection.Retrying
 	Status         string     `json:"status"`
 	ConnectedAt    *time.Time `json:"connected_at,omitempty"`
 	ReconnectCount int        `json:"reconnect_count"`
@@ -132,6 +136,17 @@ func (c *Connection) active() bool {
 	return c.running && !c.stopped() // a stopped loop may still be winding down
 }
 
+// Retrying reports whether the connect loop is waiting before its next attempt.
+func (c *Connection) Retrying() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.retryingLocked()
+}
+
+func (c *Connection) retryingLocked() bool {
+	return c.retry != nil && c.status == StatusDisconnected && !c.stopped()
+}
+
 // stopped reports whether Disconnect or a typed QUIT has ended this connection.
 func (c *Connection) stopped() bool {
 	select {
@@ -169,6 +184,7 @@ func (c *Connection) setStatus(s ConnectionStatus) {
 	if lagMs < 0 {
 		lagMs = 0
 	}
+	retrying := c.retryingLocked()
 	c.mu.Unlock()
 
 	c.bus.Publish(Event{
@@ -179,6 +195,7 @@ func (c *Connection) setStatus(s ConnectionStatus) {
 			ConnectedAt:    connectedAt,
 			ReconnectCount: reconnectCount,
 			LagMs:          lagMs,
+			Retrying:       retrying,
 		},
 	})
 }
@@ -228,9 +245,9 @@ func (c *Connection) AllChannelNames() []string {
 // replaces the Connection to connect again.
 var ErrConnectionStopped = errors.New("connection stopped")
 
-// Connect starts the connect loop. It is a no-op while a loop is already
-// running (connecting, backing off or connected), so a second click can't
-// spawn a second IRC client.
+// Connect starts the connect loop. While one is already running it never starts
+// a second: a waiting loop tries again at once, a connecting or connected one is
+// left alone.
 func (c *Connection) Connect() error {
 	select {
 	case <-c.stopCh:
@@ -239,6 +256,10 @@ func (c *Connection) Connect() error {
 	}
 	c.mu.Lock()
 	if c.running {
+		if c.retry != nil {
+			close(c.retry)
+			c.retry = nil
+		}
 		c.mu.Unlock()
 		return nil
 	}
@@ -432,12 +453,6 @@ func (c *Connection) connectLoop() {
 		default:
 		}
 
-		if attempt > 0 {
-			c.mu.Lock()
-			c.reconnectCount++
-			c.mu.Unlock()
-		}
-
 		c.setStatus(StatusConnecting)
 
 		// Create a fresh client for each attempt so handlers and state are clean.
@@ -490,13 +505,25 @@ func (c *Connection) connectLoop() {
 					Timestamp: time.Now().Format(time.RFC3339),
 				},
 			})
+			retry := make(chan struct{})
+			c.mu.Lock()
+			c.retry = retry
+			c.mu.Unlock()
 			c.setStatus(StatusDisconnected)
 
 			select {
 			case <-time.After(delay):
+			case <-retry:
 			case <-c.stopCh:
 				return
 			}
+			c.mu.Lock()
+			if c.retry == nil { // Connect asked, maybe just as the delay ran out
+				attempt = 0 // start the backoff over
+			}
+			c.retry = nil
+			c.reconnectCount++
+			c.mu.Unlock()
 			continue
 		}
 

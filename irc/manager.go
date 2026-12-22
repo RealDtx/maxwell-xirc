@@ -15,6 +15,7 @@ type ServerStatus struct {
 	ServerID       int64            `json:"server_id"`
 	ServerName     string           `json:"server_name"`
 	Status         ConnectionStatus `json:"status"`
+	Retrying       bool             `json:"retrying"` // waiting to retry; Status stays "disconnected"
 	Channels       []string         `json:"channels"`
 	ConnectedAt    *time.Time       `json:"connected_at,omitempty"`
 	ReconnectCount int              `json:"reconnect_count"`
@@ -146,6 +147,7 @@ func (m *Manager) GetStatuses() []ServerStatus {
 			ServerID:       conn.ServerID(),
 			ServerName:     conn.ServerName(),
 			Status:         conn.Status(),
+			Retrying:       conn.Retrying(),
 			Channels:       conn.AllChannelNames(),
 			ConnectedAt:    connectedAt,
 			ReconnectCount: reconnectCount,
