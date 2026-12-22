@@ -281,6 +281,16 @@ func anonymousOK(path string) bool {
 	return !strings.HasPrefix(path, "/api/") && path != "/ws"
 }
 
+// bodyLimit is the default cap on a request body. The paths returning 0 set
+// their own, larger limit in the handler.
+func bodyLimit(path string) int64 {
+	switch path {
+	case "/api/index/import", "/api/files/text", "/api/config/import/preview", "/api/config/import/apply":
+		return 0
+	}
+	return 1 << 20
+}
+
 type rule struct {
 	prefix     string
 	nonGetOnly bool
@@ -321,6 +331,13 @@ func adminOnly(method, path string) bool {
 
 func (a *Auth) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "same-origin")
+		if limit := bodyLimit(r.URL.Path); limit > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
 		// CSRF: browsers can only send JSON cross-origin after a CORS
 		// preflight, which we never answer — so requiring JSON on writes
 		// blocks form/text-plain attacks, including against LAN principals
