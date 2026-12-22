@@ -322,7 +322,9 @@ func main() {
 
 	msgBuf := ircpkg.NewMessageBuffer(bus, 1000)
 	logDir := filepath.Join(filepath.Dir(cfg.Database.Path), "logs")
-	os.MkdirAll(logDir, 0o755)
+	if err := ensureLogDir(logDir); err != nil { // the probe below reports an unusable one
+		log.Printf("warning: log directory: %v", err)
+	}
 	if st := fscheck.Probe(logDir); st.Write {
 		msgBuf.SetLogDir(logDir)
 	} else {
@@ -413,9 +415,8 @@ func main() {
 		p.Stop()
 		httpServer.Close()
 		disc.Stop()
-		ircMgr.Shutdown()
+		stopEngineThenIRC(eng, ircMgr, engineGrace)
 		hub.Stop()
-		eng.Stop()
 		maint.Stop()
 	}()
 

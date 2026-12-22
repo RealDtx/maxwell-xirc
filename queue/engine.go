@@ -341,6 +341,16 @@ func (e *Engine) Stop() {
 	e.wg.Wait()
 }
 
+// stopping reports whether Stop has begun.
+func (e *Engine) stopping() bool {
+	select {
+	case <-e.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
 func pendingKey(serverID int64, botNick string) string {
 	return fmt.Sprintf("%d:%s", serverID, strings.ToLower(botNick)) // IRC nicks are case-insensitive
 }
@@ -590,7 +600,8 @@ func selectDispatchable(queued []db.Download, busy map[string]bool, inFlight, ma
 // safety net. Downloads whose dispatch fails (e.g. IRC not connected) stay
 // "queued" and are retried by the next pump.
 func (e *Engine) TryDispatchQueued() {
-	if e.ircMgr == nil {
+	// IRC is still up while we stop: don't request what nobody will receive.
+	if e.ircMgr == nil || e.stopping() {
 		return
 	}
 	e.pumpMu.Lock()
