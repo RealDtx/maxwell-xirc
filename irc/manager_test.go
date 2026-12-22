@@ -300,7 +300,7 @@ func TestManager_ReloadServer_ReconnectsIfWasConnected(t *testing.T) {
 	// Simulate the connection being active (connected).
 	orig := mgr.GetConnection(1)
 	orig.mu.Lock()
-	orig.status = StatusConnected
+	orig.running, orig.status = true, StatusConnected
 	orig.mu.Unlock()
 
 	if err := mgr.ReloadServer(1); err != nil {
@@ -341,7 +341,7 @@ func TestManager_ReloadServer_ReconnectsIfWasConnecting(t *testing.T) {
 
 	orig := mgr.GetConnection(1)
 	orig.mu.Lock()
-	orig.status = StatusConnecting
+	orig.running, orig.status = true, StatusConnecting
 	orig.mu.Unlock()
 
 	if err := mgr.ReloadServer(1); err != nil {

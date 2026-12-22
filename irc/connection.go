@@ -116,6 +116,19 @@ func (c *Connection) Status() ConnectionStatus {
 	return c.status
 }
 
+// active reports whether the connect loop is still trying (connecting,
+// connected or waiting to retry) and has not been told to stop. Status() can't
+// say that: it reads "disconnected" during the backoff.
+func (c *Connection) active() bool {
+	select {
+	case <-c.stopCh:
+		return false // the loop may still be winding down
+	default:
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.running
+}
 func (c *Connection) setStatus(s ConnectionStatus) {
 	c.mu.Lock()
 	c.status = s

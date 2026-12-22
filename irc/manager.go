@@ -166,21 +166,22 @@ func (m *Manager) ReloadServer(serverID int64) error {
 		return fmt.Errorf("loading realms for server %d: %w", serverID, err)
 	}
 
+	// Held until the replacement is started: an overlapping reload must see it
+	// as active.
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	var wasActive bool
 	if existing, ok := m.connections[serverID]; ok {
-		wasActive = existing.Status() != StatusDisconnected
+		wasActive = existing.active()
 		existing.Disconnect()
 		delete(m.connections, serverID)
 	}
 	if !srv.Enabled {
-		m.mu.Unlock()
 		return nil
 	}
 	conn := NewConnection(srv, realms, m.bus)
 	conn.onDownloadChannelDetected = m.makeDownloadChannelCallback(serverID)
 	m.connections[serverID] = conn
-	m.mu.Unlock()
 
 	if wasActive {
 		return conn.Connect()
