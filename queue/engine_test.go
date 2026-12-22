@@ -468,7 +468,9 @@ func TestEngine_RoutesOfferToMatchingDownload(t *testing.T) {
 	}
 
 	// Cancelling the waiting download frees the bot's pending slot.
-	engine.CancelTransfer(cur.ID)
+	if err := engine.Cancel(cur.ID); err != nil {
+		t.Fatal(err)
+	}
 	if p := engine.GetPendingRequest(1, "BotNick"); p != nil {
 		t.Fatalf("expected pending cleared on cancel, got %+v", p)
 	}

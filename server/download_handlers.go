@@ -135,8 +135,7 @@ func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "download engine not initialized")
 		return
 	}
-	s.engine.CancelTransfer(req.DownloadID) // interrupts active TCP transfer if running
-	if err := s.engine.Queue().Cancel(req.DownloadID); errors.Is(err, queue.ErrStatus) {
+	if err := s.engine.Cancel(req.DownloadID); errors.Is(err, queue.ErrStatus) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	} else if err != nil {

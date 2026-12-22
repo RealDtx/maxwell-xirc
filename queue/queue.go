@@ -121,14 +121,22 @@ func (q *Queue) MarkNeedsAction(id int64, msg string) error {
 }
 
 func (q *Queue) Cancel(id int64) error {
-	return q.Update(id, func(dl *db.Download) bool {
-		switch dl.Status {
+	_, err := q.cancel(id)
+	return err
+}
+
+// cancel is Cancel, also reporting the status the download had before.
+func (q *Queue) cancel(id int64) (was string, err error) {
+	err = q.Update(id, func(dl *db.Download) bool {
+		was = dl.Status
+		switch was {
 		case "completed", "processing": // the file is already here
 			return false
 		}
 		dl.Status = "cancelled"
 		return true
 	})
+	return was, err
 }
 
 func (q *Queue) Retry(id int64) error {

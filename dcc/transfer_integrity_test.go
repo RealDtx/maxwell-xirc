@@ -71,3 +71,20 @@ func TestIdleSenderTimesOut(t *testing.T) {
 		t.Errorf(".part left behind: %v", statErr)
 	}
 }
+
+func TestCancelDuringTLSHandshake(t *testing.T) {
+	port := serveOnce(t, func(c net.Conn) { time.Sleep(5 * time.Second); c.Close() }) // never answers
+	tr := NewTransfer(&DCCOffer{Filename: "f.bin", IP: "127.0.0.1", Port: port, Size: 5, SSL: true}, filepath.Join(t.TempDir(), "f.bin"), nil)
+	done := make(chan error, 1)
+	go func() { done <- tr.Start() }()
+	time.Sleep(100 * time.Millisecond)
+	tr.Cancel()
+	select {
+	case err := <-done:
+		if err != ErrCancelled {
+			t.Errorf("Start = %v, want ErrCancelled", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("Cancel did not interrupt the TLS handshake")
+	}
+}

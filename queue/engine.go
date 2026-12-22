@@ -132,35 +132,52 @@ func (e *Engine) SetPassive(ports, publicIP string) {
 	e.mu.Unlock()
 }
 
-// CancelTransfer interrupts an active TCP transfer for the given download ID, if one
-// is running. A request still waiting for the bot's DCC SEND is withdrawn from
-// the bot's queue and its pending slot freed.
-func (e *Engine) CancelTransfer(downloadID int64) {
-	e.mu.Lock()
+// Cancel cancels a download: the bot is told, a waiting request or running
+// transfer is dropped. The status is written first, under the pump's lock, so
+// the pack can't be requested again once its pending slot is free. A refused
+// cancel (ErrStatus) touches neither the bot nor the transfer.
+func (e *Engine) Cancel(downloadID int64) error {
+	e.pumpMu.Lock()
+	was, err := e.queue.cancel(downloadID)
 	var pending *PendingRequest
-	for key, p := range e.pendingByBot {
-		if p.DownloadID == downloadID {
-			pending = p
-			delete(e.pendingByBot, key)
-			break
-		}
+	if err == nil {
+		pending = e.takePending(downloadID)
 	}
-	e.mu.Unlock()
-	if pending != nil {
-		e.withdrawRequest(pending)
-	} else if dl, err := e.store.GetDownload(downloadID); err == nil && dl != nil && dl.Status == "downloading" {
-		// The bot already offered the file: XDCC REMOVE no longer applies,
-		// and without XDCC CANCEL it holds the offer open until its own
-		// 180 s timeout ("You already requested that pack" meanwhile).
-		e.cancelAtBot(dl.ServerID, dl.BotNick)
+	e.pumpMu.Unlock()
+	if err != nil {
+		return err
 	}
 
 	e.transferMu.Lock()
 	tr := e.activeTransfers[downloadID]
 	e.transferMu.Unlock()
+	if pending != nil {
+		e.withdrawRequest(pending)
+	} else if was == "downloading" || tr != nil {
+		// The bot already offered the file: XDCC REMOVE no longer applies,
+		// and without XDCC CANCEL it holds the offer open until its own
+		// 180 s timeout ("You already requested that pack" meanwhile).
+		if dl, err := e.store.GetDownload(downloadID); err == nil {
+			e.cancelAtBot(dl.ServerID, dl.BotNick)
+		}
+	}
 	if tr != nil {
 		tr.Cancel()
 	}
+	return nil
+}
+
+// takePending removes and returns the pending request of a download, if any.
+func (e *Engine) takePending(downloadID int64) *PendingRequest {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, p := range e.pendingByBot {
+		if p.DownloadID == downloadID {
+			delete(e.pendingByBot, key)
+			return p
+		}
+	}
+	return nil
 }
 
 func (e *Engine) Queue() *Queue {
@@ -602,8 +619,16 @@ func (e *Engine) handleMessage(ev irc.Event) {
 				e.pendingByBot[key] = pending
 			}
 			e.mu.Unlock()
+			// A Cancel while the request was out of the map found nothing to
+			// withdraw. It writes the status first, so it is visible here.
+			if cur, err := e.store.GetDownload(pending.DownloadID); err == nil && cur.Status == "cancelled" {
+				if p := e.takePending(pending.DownloadID); p != nil {
+					e.withdrawRequest(p)
+				}
+			}
 			if other.Status == "cancelled" {
 				log.Printf("ignoring DCC SEND of cancelled %q from %s", offer.Filename, ev.Nick)
+				e.TryDispatchQueued()
 				return
 			}
 			log.Printf("DCC SEND %q from %s belongs to download %d, not %d", offer.Filename, ev.Nick, other.ID, dl.ID)
@@ -664,11 +689,9 @@ func (e *Engine) handleMessage(ev irc.Event) {
 			return true
 		}); err != nil {
 			log.Printf("failed to mark download %d mismatched: %v", dl.ID, err)
+		} else {
+			e.publishFailed(dl.ID, msg)
 		}
-		e.bus.Publish(irc.Event{
-			Type: irc.EventDownloadStatus,
-			Data: map[string]interface{}{"download_id": dl.ID, "status": "failed", "error": msg},
-		})
 		e.TryDispatchQueued()
 		return
 	}
@@ -681,9 +704,14 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		cur.Status, cur.ErrorMessage = "downloading", ""
 		cur.SSL, cur.StartedAt = offer.SSL, &startedAt
 		return true
-	}); err != nil {
+	}); errors.Is(err, ErrStatus) {
 		log.Printf("ignoring offer for download %d: %v", dl.ID, err)
 		e.cancelAtBot(dl.ServerID, ev.Nick)
+		e.TryDispatchQueued()
+		return
+	} else if err != nil {
+		e.cancelAtBot(dl.ServerID, ev.Nick)
+		e.failDownload(dl.ID, "saving the offer failed: "+err.Error())
 		return
 	}
 
@@ -769,6 +797,25 @@ func (e *Engine) uniqueDestPathLocked(filename, tempDir string) string {
 	}
 }
 
+// failDownload marks a download failed, tells the UI and starts the next one.
+func (e *Engine) failDownload(id int64, msg string) {
+	if err := e.queue.MarkFailed(id, msg); err != nil {
+		log.Printf("download %d not marked failed (%s): %v", id, msg, err)
+	} else {
+		e.publishFailed(id, msg)
+	}
+	e.TryDispatchQueued()
+}
+
+// publishFailed tells the UI a download failed. Call it only after the row
+// really changed: a cancelled download stays cancelled.
+func (e *Engine) publishFailed(id int64, msg string) {
+	e.bus.Publish(irc.Event{
+		Type: irc.EventDownloadStatus,
+		Data: map[string]interface{}{"download_id": id, "status": "failed", "error": msg},
+	})
+}
+
 // failRefused fails the request waiting on bot when the server refused to
 // deliver our message to it — the bot will never answer.
 func (e *Engine) failRefused(serverID int64, bot, reason string) {
@@ -841,9 +888,17 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	e.transferMu.Lock()
 	e.activeTransfers[downloadID] = tr
 	e.transferMu.Unlock()
+	// A Cancel that ran before the registration found no transfer. It writes
+	// the status first, so it is visible here.
+	if dl, err := e.store.GetDownload(downloadID); err == nil && dl.Status == "cancelled" {
+		tr.Cancel()
+	}
 	defer func() {
 		e.transferMu.Lock()
-		delete(e.activeTransfers, downloadID)
+		if e.activeTransfers[downloadID] == tr { // a retry may have replaced it
+			delete(e.activeTransfers, downloadID)
+		}
+		// Still ours: uniqueDestPathLocked gives a held name to nobody else.
 		delete(e.activeDestPaths, filepath.Base(destPath))
 		e.transferMu.Unlock()
 		// This transfer freed a slot (completed, failed, or cancelled) —
@@ -890,7 +945,10 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 			return
 		}
 		log.Printf("transfer failed for download %d: %v", downloadID, err)
-		e.queue.MarkFailed(downloadID, err.Error())
+		if markErr := e.queue.MarkFailed(downloadID, err.Error()); markErr != nil {
+			log.Printf("download %d not marked failed: %v", downloadID, markErr)
+			return
+		}
 		if dl, dlErr := e.store.GetDownload(downloadID); dlErr == nil && dl != nil {
 			now := time.Now()
 			stat := &db.DownloadStat{
@@ -909,14 +967,7 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 				log.Printf("warning: could not record download stat: %v", recordErr)
 			}
 		}
-		e.bus.Publish(irc.Event{
-			Type: irc.EventDownloadStatus,
-			Data: map[string]interface{}{
-				"download_id": downloadID,
-				"status":      "failed",
-				"error":       err.Error(),
-			},
-		})
+		e.publishFailed(downloadID, err.Error())
 		return
 	}
 

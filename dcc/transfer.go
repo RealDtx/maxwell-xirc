@@ -1,6 +1,7 @@
 package dcc
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -38,6 +39,8 @@ type Transfer struct {
 	conn          net.Conn
 	listener      net.Listener // passive DCC: wait for the sender to connect here
 	cancelled     bool
+	ctx           context.Context // done when cancelled: aborts dial and TLS handshake
+	stop          context.CancelFunc
 }
 
 // passiveAcceptTimeout bounds how long a passive transfer waits for the bot
@@ -52,6 +55,7 @@ var idleTimeout = 2 * time.Minute
 func (t *Transfer) Cancel() {
 	t.mu.Lock()
 	t.cancelled = true
+	t.stop()
 	conn, l := t.conn, t.listener
 	t.mu.Unlock()
 	if conn != nil {
@@ -86,12 +90,12 @@ func (t *Transfer) connect() (net.Conn, error) {
 	} else {
 		tc = tls.Client(conn, clientTLSConfig)
 	}
-	tc.SetDeadline(time.Now().Add(30 * time.Second))
-	if err := tc.Handshake(); err != nil {
+	ctx, cancel := context.WithTimeout(t.ctx, 30*time.Second)
+	defer cancel()
+	if err := tc.HandshakeContext(ctx); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("SSL handshake with bot failed: %w", err)
 	}
-	tc.SetDeadline(time.Time{})
 	return tc, nil
 }
 
@@ -101,7 +105,7 @@ func (t *Transfer) connectTCP() (net.Conn, error) {
 	t.mu.RUnlock()
 	if l == nil {
 		addr := net.JoinHostPort(t.offer.IP, strconv.Itoa(t.offer.Port))
-		conn, err := net.DialTimeout("tcp", addr, 30*time.Second)
+		conn, err := (&net.Dialer{Timeout: 30 * time.Second}).DialContext(t.ctx, "tcp", addr)
 		if err != nil {
 			return nil, fmt.Errorf("connecting to %s: %w", addr, err)
 		}
@@ -125,7 +129,10 @@ func (t *Transfer) connectTCP() (net.Conn, error) {
 }
 
 func NewTransfer(offer *DCCOffer, destPath string, progressCh chan TransferProgress) *Transfer {
+	ctx, stop := context.WithCancel(context.Background())
 	return &Transfer{
+		ctx:        ctx,
+		stop:       stop,
 		offer:      offer,
 		destPath:   destPath,
 		partPath:   destPath + ".part",
