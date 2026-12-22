@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/RealDtx/maxwell-irc/dcc"
 	"github.com/RealDtx/maxwell-irc/routing"
 )
 
@@ -39,20 +40,35 @@ func Extract(archivePath, destDir string) ([]string, string, error) {
 	}
 }
 
+// maxZipEntries bounds the files one archive may create.
+const maxZipEntries = 100_000
+
 func extractZip(archivePath, destDir string) ([]string, string, error) {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return nil, "", fmt.Errorf("creating extract dir: %w", err)
+	}
+	free, err := dcc.GetAvailableSpace(destDir)
+	if err != nil {
+		return nil, "", err
+	}
+	return extractZipLimit(archivePath, destDir, uint64(free))
+}
+
+// extractZipLimit is extractZip for archives of at most limit unpacked bytes.
+// destDir must exist.
+func extractZipLimit(archivePath, destDir string, limit uint64) ([]string, string, error) {
+	r, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return nil, "", fmt.Errorf("opening zip: %w", err)
+	}
+	defer r.Close()
+	if err := checkZipSize(r.File, limit); err != nil {
+		return nil, "", err
 	}
 	tempDir, err := os.MkdirTemp(destDir, ".extract_")
 	if err != nil {
 		return nil, "", fmt.Errorf("creating temp extract dir: %w", err)
 	}
-	r, err := zip.OpenReader(archivePath)
-	if err != nil {
-		os.RemoveAll(tempDir)
-		return nil, "", fmt.Errorf("opening zip: %w", err)
-	}
-	defer r.Close()
 
 	var files []string
 	for _, f := range r.File {
@@ -79,6 +95,23 @@ func extractZip(archivePath, destDir string) ([]string, string, error) {
 	return files, tempDir, nil
 }
 
+// checkZipSize refuses an archive with too many entries, or whose declared
+// contents exceed limit bytes. archive/zip fails an entry that yields more
+// than it declares, so nothing beyond the declared sizes gets written.
+func checkZipSize(files []*zip.File, limit uint64) error {
+	if len(files) > maxZipEntries {
+		return fmt.Errorf("zip has %d entries, more than %d", len(files), maxZipEntries)
+	}
+	var total uint64
+	for _, f := range files {
+		if f.UncompressedSize64 > limit-total { // total+size could overflow
+			return fmt.Errorf("zip contents need more than the %d bytes available", limit)
+		}
+		total += f.UncompressedSize64
+	}
+	return nil
+}
+
 func extractZipEntry(f *zip.File, target string) error {
 	rc, err := f.Open()
 	if err != nil {
@@ -99,6 +132,8 @@ func extractZipEntry(f *zip.File, target string) error {
 
 // extractWithTool unpacks a rar/7z archive via the "7z" binary, falling
 // back to "unrar" when 7z isn't installed. Requires one of them on PATH.
+// ponytail: no size limit here (nor for tar), only the engine's check against
+// the archive's own size; list the contents first if that ever matters.
 func extractWithTool(archivePath, destDir string) ([]string, string, error) {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return nil, "", fmt.Errorf("creating extract dir: %w", err)
