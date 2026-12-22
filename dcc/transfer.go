@@ -35,7 +35,6 @@ type Transfer struct {
 	bytesReceived int64
 	peakSpeed     int64
 	startTime     time.Time
-	resumeOffset  int64
 	conn          net.Conn
 	listener      net.Listener // passive DCC: wait for the sender to connect here
 	cancelled     bool
@@ -44,6 +43,10 @@ type Transfer struct {
 // passiveAcceptTimeout bounds how long a passive transfer waits for the bot
 // to connect back after our reply.
 const passiveAcceptTimeout = 2 * time.Minute
+
+// idleTimeout fails a transfer whose sender goes silent, freeing its slot.
+// A var so tests can shorten it.
+var idleTimeout = 2 * time.Minute
 
 // Cancel interrupts an in-progress transfer by closing the underlying TCP connection.
 func (t *Transfer) Cancel() {
@@ -130,12 +133,6 @@ func NewTransfer(offer *DCCOffer, destPath string, progressCh chan TransferProgr
 	}
 }
 
-func (t *Transfer) SetResumeOffset(offset int64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.resumeOffset = offset
-}
-
 func (t *Transfer) BytesReceived() int64 {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -155,50 +152,63 @@ func (t *Transfer) AverageSpeed() int64 {
 	if elapsed <= 0 {
 		return 0
 	}
-	received := t.bytesReceived - t.resumeOffset
+	received := t.bytesReceived
 	return int64(float64(received) / elapsed)
 }
 
-func (t *Transfer) Start() error {
+func (t *Transfer) Start() (err error) {
 	// Closed on every return: runTransfer waits for the progress reader to drain.
 	if t.progressCh != nil {
 		defer close(t.progressCh)
 	}
+	// Whatever broke first, a cancelled transfer reports ErrCancelled.
+	defer func() {
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+		if err != nil && t.cancelled {
+			err = ErrCancelled
+		}
+	}()
 	conn, err := t.connect()
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
 	t.mu.Lock()
 	t.conn = conn
+	cancelled := t.cancelled // Cancel may have run while we were dialing
 	t.mu.Unlock()
-	defer conn.Close()
-
-	// Open or create the .part file
-	var file *os.File
-	if t.resumeOffset > 0 {
-		file, err = os.OpenFile(t.partPath, os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			return fmt.Errorf("opening part file for resume: %w", err)
-		}
-	} else {
-		file, err = os.Create(t.partPath)
-		if err != nil {
-			return fmt.Errorf("creating part file: %w", err)
-		}
+	if cancelled {
+		return ErrCancelled
 	}
 
+	// Always start afresh: without a DCC RESUME handshake the bot sends from
+	// byte 0, so appending to an old .part would corrupt the file.
+	file, err := os.Create(t.partPath)
+	if err != nil {
+		return fmt.Errorf("creating part file: %w", err)
+	}
+	defer func() {
+		if err != nil { // a partial file can't be resumed, don't leave it behind
+			file.Close()
+			os.Remove(t.partPath)
+		}
+	}()
+
 	t.startTime = time.Now()
-	t.bytesReceived = t.resumeOffset
 
 	buf := make([]byte, 64*1024) // 64KB read buffer
 	var lastProgressTime time.Time
 	var lastProgressBytes int64
 
 	for {
+		conn.SetReadDeadline(time.Now().Add(idleTimeout))
 		n, readErr := conn.Read(buf)
+		if t.offer.Size > 0 && int64(n) > t.offer.Size-t.bytesReceived {
+			n = int(t.offer.Size - t.bytesReceived) // never store more than was offered
+		}
 		if n > 0 {
 			if _, writeErr := file.Write(buf[:n]); writeErr != nil {
-				file.Close()
 				return fmt.Errorf("writing to file: %w", writeErr)
 			}
 
@@ -239,7 +249,7 @@ func (t *Transfer) Start() error {
 				totalElapsed := now.Sub(t.startTime).Seconds()
 				var avgSpeed int64
 				if totalElapsed > 0 {
-					avgSpeed = int64(float64(received-t.resumeOffset) / totalElapsed)
+					avgSpeed = int64(float64(received) / totalElapsed)
 				}
 
 				select {
@@ -265,16 +275,10 @@ func (t *Transfer) Start() error {
 
 		if readErr != nil {
 			if readErr == io.EOF {
+				if t.offer.Size > 0 && t.bytesReceived < t.offer.Size {
+					return fmt.Errorf("bot closed the connection after %d of %d bytes", t.bytesReceived, t.offer.Size)
+				}
 				break
-			}
-			file.Close()
-			// If the error came from us closing the connection via Cancel(), treat it
-			// as a cancellation rather than a failure.
-			t.mu.RLock()
-			wasCancelled := t.cancelled
-			t.mu.RUnlock()
-			if wasCancelled {
-				return ErrCancelled
 			}
 			return fmt.Errorf("reading from connection: %w", readErr)
 		}
@@ -285,7 +289,7 @@ func (t *Transfer) Start() error {
 		totalElapsed := time.Since(t.startTime).Seconds()
 		var avgSpeed int64
 		if totalElapsed > 0 {
-			avgSpeed = int64(float64(t.bytesReceived-t.resumeOffset) / totalElapsed)
+			avgSpeed = int64(float64(t.bytesReceived) / totalElapsed)
 		}
 		select {
 		case t.progressCh <- TransferProgress{
@@ -301,8 +305,8 @@ func (t *Transfer) Start() error {
 	}
 
 	// Rename .part to final
-	if err := file.Close(); err != nil {
-		log.Printf("warning: closing part file %s: %v", t.partPath, err)
+	if err := file.Close(); err != nil { // e.g. disk full on a network mount
+		return fmt.Errorf("closing part file: %w", err)
 	}
 	if err := os.Rename(t.partPath, t.destPath); err != nil {
 		// If the .part file is gone but the final file already exists, a previous

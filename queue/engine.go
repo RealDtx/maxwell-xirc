@@ -57,40 +57,38 @@ var sslUnsupportedRe = regexp.MustCompile(`(?i)\b(invalid|unknown|unrecogni[sz]e
 const pendingRequestTimeout = time.Hour
 
 type Engine struct {
-	mu                 sync.RWMutex
-	wg                 sync.WaitGroup
-	queue              *Queue
-	store              db.Store
-	bus                *irc.EventBus
-	ircMgr             *irc.Manager
-	storage            config.StorageConfig
-	library            *library.Manager
-	eventCh            <-chan irc.Event
-	stopCh             chan struct{}
-	pendingByBot       map[string]*PendingRequest // key: "serverID:botNick"
-	maxConcurrent      int
-	keepMismatch       bool       // downloads.on_mismatch == "keep"
-	passivePorts       string     // downloads.passive_ports; "" = passive DCC off
-	publicIP           string     // downloads.public_ip; "" = auto-detect
-	pumpMu             sync.Mutex // serializes TryDispatchQueued
-	transferMu         sync.Mutex
-	activeTransfers    map[int64]*dcc.Transfer
-	cancelledTransfers map[int64]bool
-	activeDestPaths    map[string]bool // base filenames currently being transferred
+	mu              sync.RWMutex
+	wg              sync.WaitGroup
+	queue           *Queue
+	store           db.Store
+	bus             *irc.EventBus
+	ircMgr          *irc.Manager
+	storage         config.StorageConfig
+	library         *library.Manager
+	eventCh         <-chan irc.Event
+	stopCh          chan struct{}
+	pendingByBot    map[string]*PendingRequest // key: "serverID:botNick"
+	maxConcurrent   int
+	keepMismatch    bool       // downloads.on_mismatch == "keep"
+	passivePorts    string     // downloads.passive_ports; "" = passive DCC off
+	publicIP        string     // downloads.public_ip; "" = auto-detect
+	pumpMu          sync.Mutex // serializes TryDispatchQueued
+	transferMu      sync.Mutex
+	activeTransfers map[int64]*dcc.Transfer
+	activeDestPaths map[string]bool // base filenames currently being transferred
 }
 
 func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCfg *config.StorageConfig, maxConcurrent int) *Engine {
 	e := &Engine{
-		queue:              New(store),
-		maxConcurrent:      maxConcurrent,
-		store:              store,
-		bus:                bus,
-		ircMgr:             ircMgr,
-		stopCh:             make(chan struct{}),
-		pendingByBot:       make(map[string]*PendingRequest),
-		activeTransfers:    make(map[int64]*dcc.Transfer),
-		cancelledTransfers: make(map[int64]bool),
-		activeDestPaths:    make(map[string]bool),
+		queue:           New(store),
+		maxConcurrent:   maxConcurrent,
+		store:           store,
+		bus:             bus,
+		ircMgr:          ircMgr,
+		stopCh:          make(chan struct{}),
+		pendingByBot:    make(map[string]*PendingRequest),
+		activeTransfers: make(map[int64]*dcc.Transfer),
+		activeDestPaths: make(map[string]bool),
 	}
 	if storageCfg != nil {
 		e.storage = *storageCfg
@@ -158,7 +156,6 @@ func (e *Engine) CancelTransfer(downloadID int64) {
 	}
 
 	e.transferMu.Lock()
-	e.cancelledTransfers[downloadID] = true
 	tr := e.activeTransfers[downloadID]
 	e.transferMu.Unlock()
 	if tr != nil {
@@ -704,15 +701,8 @@ func (e *Engine) handleMessage(ev irc.Event) {
 	e.activeDestPaths[filepath.Base(destPath)] = true
 	e.transferMu.Unlock()
 
-	// Check for existing .part file (resume) using the unique destPath
-	var resumeOffset int64
-	if info, err := os.Stat(destPath + ".part"); err == nil {
-		resumeOffset = info.Size()
-	}
-
 	var listener net.Listener
 	if offer.Passive {
-		resumeOffset = 0 // no RESUME negotiation: start the .part afresh
 		l, err := e.answerPassive(dl.ServerID, ev.Nick, offer, passivePorts)
 		if err != nil {
 			e.transferMu.Lock()
@@ -731,7 +721,7 @@ func (e *Engine) handleMessage(ev irc.Event) {
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		e.runTransfer(dl.ID, offer, destPath, resumeOffset, listener)
+		e.runTransfer(dl.ID, offer, destPath, listener)
 	}()
 }
 
@@ -824,14 +814,11 @@ func (e *Engine) answerPassive(serverID int64, bot string, offer *dcc.DCCOffer, 
 	return l, nil
 }
 
-func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath string, resumeOffset int64, listener net.Listener) {
+func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath string, listener net.Listener) {
 	progressCh := make(chan dcc.TransferProgress, 64)
 	tr := dcc.NewTransfer(offer, destPath, progressCh)
 	if listener != nil {
 		tr.SetListener(listener)
-	}
-	if resumeOffset > 0 {
-		tr.SetResumeOffset(resumeOffset)
 	}
 
 	// Register the active transfer so CancelTransfer can reach it.
@@ -841,7 +828,6 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	defer func() {
 		e.transferMu.Lock()
 		delete(e.activeTransfers, downloadID)
-		delete(e.cancelledTransfers, downloadID)
 		delete(e.activeDestPaths, filepath.Base(destPath))
 		e.transferMu.Unlock()
 		// This transfer freed a slot (completed, failed, or cancelled) —
