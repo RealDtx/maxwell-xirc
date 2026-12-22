@@ -2213,6 +2213,9 @@ document.addEventListener('alpine:init', () => {
             }
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             const url = proto + '//' + location.host + (window.XIRC_PREFIX || '') + '/ws';
+            // Not the first attempt: events were missed since the last one.
+            const reconnect = this._wsTried;
+            this._wsTried = true;
             let sock;
             try {
                 sock = new WebSocket(url);
@@ -2223,6 +2226,12 @@ document.addEventListener('alpine:init', () => {
             }
             this.ws = sock;
 
+            sock.onopen = () => {
+                if (!reconnect) return;
+                this.loadDownloads();
+                this.loadServersAndRealms(); // IRC status and channels
+            };
+
             sock.onmessage = (ev) => {
                 let data;
                 try { data = JSON.parse(ev.data); } catch (e) { return; }
@@ -2230,6 +2239,7 @@ document.addEventListener('alpine:init', () => {
             };
 
             sock.onclose = () => {
+                if (this.ws !== sock) return; // a replaced socket closing late
                 this.ws = null;
                 this._scheduleWsRetry();
             };
@@ -2367,9 +2377,12 @@ document.addEventListener('alpine:init', () => {
                     lag_ms: d.lag_ms !== undefined ? d.lag_ms : (this.ircStatus[data.server_id] || {}).lag_ms,
                 });
             } else if (type === 'error_event') {
-                this.errors.unshift(data.data || data);
-                if (this.errors.length > 200) this.errors.pop();
-                this.unreadErrors++;
+                this._addError(data.data || data);
+            } else if (type === 'notification') {
+                // Engine warnings (failed extraction, low disk space, …) carry no timestamp.
+                const d = data.data || {};
+                this._addError({ error_type: d.severity, message: d.message,
+                    timestamp: data.timestamp || new Date().toISOString() });
             } else if (type === 'search_result') {
                 // Real-time push from parser — immediately refresh results if search is running
                 const d = data.data;
@@ -2412,9 +2425,7 @@ document.addEventListener('alpine:init', () => {
                         if (d.ok) this._fmHighlightEntry(d.target.split('/').pop());
                     });
                 } else if (!d.ok) {
-                    this.errors.unshift({ error_type: 'extract_failed', message: 'Extract failed: ' + d.name + ': ' + d.error, timestamp: data.timestamp });
-                    if (this.errors.length > 200) this.errors.pop();
-                    this.unreadErrors++;
+                    this._addError({ error_type: 'extract_failed', message: 'Extract failed: ' + d.name + ': ' + d.error, timestamp: data.timestamp });
                 }
             } else if (type === 'capabilities') {
                 this.caps = data.data;
@@ -2915,6 +2926,12 @@ document.addEventListener('alpine:init', () => {
             } catch(e) {
                 console.error('loadErrors', e);
             }
+        },
+
+        _addError(entry) {
+            this.errors.unshift(entry);
+            if (this.errors.length > 200) this.errors.pop();
+            this.unreadErrors++;
         },
 
         clearErrors() {
@@ -3928,11 +3945,11 @@ document.addEventListener('alpine:init', () => {
         // --- Init ---
 
         async init() {
-            window.addEventListener('beforeunload', (e) => {
-                if (this.fmTextDirty()) { e.preventDefault(); e.returnValue = ''; }
-            });
             if (!this._authListener) {
                 this._authListener = true;
+                window.addEventListener('beforeunload', (e) => {
+                    if (this.fmTextDirty()) { e.preventDefault(); e.returnValue = ''; }
+                });
                 window.addEventListener('xirc:unauthorized', () => { this.me = null; this.authMode = 'login'; });
             }
             if (!(await this.loadMe())) return; // overlay shown; submitAuth() re-runs init()
