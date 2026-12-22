@@ -849,6 +849,9 @@ func (e *Engine) handleMessage(ev irc.Event) {
 	destPath, have := e.claimTempPath(prevPath, prevSize, offer, st.TempDir)
 	release := func() { e.releaseName(filepath.Base(destPath)) }
 	offered, startedAt := *dl, time.Now()
+	// Read before the row is written: a cancel from here on either refuses that
+	// write or changes the count, even if a retry follows it.
+	cancels := e.cancelCount(dl.ID)
 	if err := e.queue.Update(dl.ID, func(cur *db.Download) bool {
 		if cur.Status == "cancelled" { // cancelled while the offer was in flight
 			return false
@@ -899,16 +902,15 @@ func (e *Engine) handleMessage(ev irc.Event) {
 
 	// Start transfer in goroutine
 	e.wg.Add(1)
-	go e.startTransfer(dl, ev.Nick, offer, destPath, passivePorts)
+	go e.startTransfer(dl, ev.Nick, offer, destPath, passivePorts, cancels)
 }
 
 // startTransfer runs off the event loop: negotiating a resume or answering a
 // passive offer can block for seconds, and messages arriving meanwhile must
 // not be lost (the DCC ACCEPT is one of them).
-func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer, destPath string, passivePorts string) {
+func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer, destPath string, passivePorts string, cancels int) {
 	defer e.wg.Done()
 	name := filepath.Base(destPath)
-	cancels := e.cancelCount(dl.ID)
 	// abandoned gives up if the download was cancelled, or we are shutting
 	// down, while we were getting ready.
 	abandoned := func() bool {

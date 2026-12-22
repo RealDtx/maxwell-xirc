@@ -379,7 +379,7 @@ func TestCancelWhileAnsweringPassiveOffer(t *testing.T) {
 	go func() {
 		defer close(done)
 		r.e.startTransfer(a, "Bot", &dcc.DCCOffer{Filename: "a.bin", Size: 5, Passive: true, Token: "7"},
-			filepath.Join(t.TempDir(), "a.bin"), "41000-41050")
+			filepath.Join(t.TempDir(), "a.bin"), "41000-41050", r.e.cancelCount(a.ID))
 	}()
 	reply := strings.Fields(strings.Trim(<-r.lines, "\x01")) // DCC SEND file ip port size token
 	addr := net.JoinHostPort("127.0.0.1", reply[4])
@@ -425,7 +425,7 @@ func TestCancelAndRetryWhileAnsweringPassiveOffer(t *testing.T) {
 	go func() {
 		defer close(done)
 		r.e.startTransfer(a, "Bot", &dcc.DCCOffer{Filename: "a.bin", Size: 5, Passive: true, Token: "7"},
-			filepath.Join(t.TempDir(), "a.bin"), "41000-41050")
+			filepath.Join(t.TempDir(), "a.bin"), "41000-41050", r.e.cancelCount(a.ID))
 	}()
 	<-entered
 	if err := r.e.Cancel(a.ID); err != nil {
@@ -442,5 +442,40 @@ func TestCancelAndRetryWhileAnsweringPassiveOffer(t *testing.T) {
 	}
 	if r.sawFailedEvent() {
 		t.Error("published a failed event for the retried download")
+	}
+}
+
+// Cancel and retry between the offer being saved and the transfer goroutine
+// starting: the row is "queued" again, and the old offer must not be used.
+func TestCancelAndRetryBeforeTransferStarts(t *testing.T) {
+	r := newRaceRig(t)
+	a := r.add(1, "a.bin")
+	r.e.RegisterPendingRequest(a.ID, r.server, "Bot")
+	connected := make(chan struct{}, 1)
+	port := botPort(t, func(c net.Conn) { connected <- struct{}{}; c.Write([]byte("fresh")) })
+
+	var once sync.Once
+	r.store.onList = func(status string) {
+		if status != "" { // "": the listing that follows saving the offer
+			return
+		}
+		once.Do(func() {
+			if err := r.e.Cancel(a.ID); err != nil {
+				t.Error(err)
+			}
+			if err := r.e.queue.Retry(a.ID); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	r.offer("a.bin", port)
+
+	select {
+	case <-connected:
+		t.Error("the cancelled offer was downloaded")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if s := r.status(a.ID); s != "queued" {
+		t.Errorf("status %s, want queued", s)
 	}
 }
