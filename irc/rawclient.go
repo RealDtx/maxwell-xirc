@@ -92,6 +92,30 @@ func (c *RawClient) Nick() string {
 	return c.nick
 }
 
+func (c *RawClient) setNick(nick string) {
+	c.mu.Lock() // Nick() is read from other goroutines
+	defer c.mu.Unlock()
+	c.nick = nick
+}
+
+// followNick adopts the nick the server says is ours: in its welcome, and when
+// it reports that we were renamed (by /nick or by services).
+func (c *RawClient) followNick(l *ircLine) {
+	var nick string
+	switch {
+	case l.command == "001" && len(l.params) > 0:
+		nick = l.params[0]
+	case l.command == "NICK" && strings.EqualFold(l.prefix.nick, c.nick):
+		nick = l.trailing
+		if nick == "" && len(l.params) > 0 {
+			nick = l.params[0]
+		}
+	}
+	if nick != "" {
+		c.setNick(nick)
+	}
+}
+
 func (c *RawClient) dial() (net.Conn, error) {
 	if c.useTLS {
 		host, _, _ := net.SplitHostPort(c.addr)
@@ -167,11 +191,13 @@ func (c *RawClient) Connect() error {
 	}
 	for scan() {
 		line := scanner.Text()
+		parsed := parseLine(line)
+		if parsed != nil {
+			c.followNick(parsed) // first: the handlers compare lines with Nick()
+		}
 		if c.onRaw != nil {
 			c.onRaw(line)
 		}
-
-		parsed := parseLine(line)
 		if parsed == nil {
 			continue
 		}
@@ -238,10 +264,11 @@ func (c *RawClient) Connect() error {
 			}
 
 		case "433": // ERR_NICKNAMEINUSE
-			c.mu.Lock() // Nick() is read from other goroutines
-			c.nick = c.nick + "_"
-			c.mu.Unlock()
-			c.send(conn, "NICK %s", c.nick)
+			// Later on the server keeps our old nick, and so do we.
+			if !registered {
+				c.setNick(c.nick + "_")
+				c.send(conn, "NICK %s", c.nick)
+			}
 
 		case "ERROR":
 			return fmt.Errorf("server error: %s", parsed.trailing)

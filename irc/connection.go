@@ -561,7 +561,7 @@ func (c *Connection) SendMessage(target, message string) error {
 		Type:      EventIRCMessage,
 		ServerID:  c.server.ID,
 		Channel:   target,
-		Nick:      c.server.Nickname,
+		Nick:      client.Nick(),
 		Timestamp: time.Now().Format(time.RFC3339Nano),
 		Data: map[string]string{
 			"type":    "privmsg",
