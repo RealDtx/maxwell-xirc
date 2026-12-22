@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// readTimeout ends a connection that stays silent. pingLoop sends a PING every
+// 30s, so a live server always answers in time.
+const readTimeout = 3 * time.Minute
+
 // RawClient is a minimal stdlib IRC client implementing IRCClient.
 type RawClient struct {
 	addr     string // host:port
@@ -39,6 +43,8 @@ type RawClient struct {
 	conn      net.Conn
 	done      chan struct{}
 	closeOnce sync.Once
+
+	readTimeout time.Duration // a field so tests can shorten it
 }
 
 // RawClientConfig holds connection parameters.
@@ -65,6 +71,7 @@ func NewRawClient(cfg RawClientConfig) *RawClient {
 		saslPass:     cfg.SASLPass,
 		nickServPass: cfg.NickServPass,
 		done:         make(chan struct{}),
+		readTimeout:  readTimeout,
 	}
 }
 
@@ -73,7 +80,11 @@ func (c *RawClient) OnNotice(fn func(string, string, string))  { c.onNotice = fn
 func (c *RawClient) OnConnect(fn func())                       { c.onConnect = fn }
 func (c *RawClient) OnDisconnect(fn func())                    { c.onDisconnect = fn }
 func (c *RawClient) OnRaw(fn func(string))                     { c.onRaw = fn }
-func (c *RawClient) Nick() string                              { return c.nick }
+func (c *RawClient) Nick() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nick
+}
 
 func (c *RawClient) dial() (net.Conn, error) {
 	if c.useTLS {
@@ -136,7 +147,11 @@ func (c *RawClient) Connect() error {
 
 	registered := false
 	scanner := bufio.NewScanner(conn)
-	for scanner.Scan() {
+	scan := func() bool {
+		conn.SetReadDeadline(time.Now().Add(c.readTimeout))
+		return scanner.Scan()
+	}
+	for scan() {
 		line := scanner.Text()
 		if c.onRaw != nil {
 			c.onRaw(line)
@@ -209,7 +224,9 @@ func (c *RawClient) Connect() error {
 			}
 
 		case "433": // ERR_NICKNAMEINUSE
+			c.mu.Lock() // Nick() is read from other goroutines
 			c.nick = c.nick + "_"
+			c.mu.Unlock()
 			c.send(conn, "NICK %s", c.nick)
 
 		case "ERROR":
@@ -223,20 +240,25 @@ func (c *RawClient) Connect() error {
 		}
 	}
 
-	if err := scanner.Err(); err != nil && err != io.EOF {
+	select {
+	case <-c.done:
+		return nil // we closed it
+	default:
+	}
+	if err := scanner.Err(); err != nil {
 		return err
 	}
-	return nil
+	return io.EOF // the server hung up: an error, so the caller reconnects
 }
 
 func (c *RawClient) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closeOnce.Do(func() { close(c.done) }) // first, so Connect sees it was us
 	if c.conn != nil {
 		fmt.Fprintf(c.conn, "QUIT :bye\r\n") //nolint:errcheck
 		c.conn.Close()
 	}
-	c.closeOnce.Do(func() { close(c.done) })
 }
 
 func (c *RawClient) Join(channel, key string) {

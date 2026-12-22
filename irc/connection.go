@@ -53,6 +53,7 @@ type Connection struct {
 	identSeen                 bool          // an identification signal arrived during this connection
 	onDownloadChannelDetected func(channel, detected string)
 	joined                    map[string]bool // lowercased channels we are in, from our own JOIN/PART/KICK
+	backoff                   []time.Duration // reconnectBackoff; a field so tests can shorten it
 }
 
 // ConnectionStatusEvent is the Data payload for EventConnectionStatus events.
@@ -96,6 +97,7 @@ func NewConnection(server *db.Server, realms []db.Realm, bus *EventBus) *Connect
 		stopCh:       make(chan struct{}),
 		namesPending: make(map[string]chan []string),
 		pingDone:     make(chan struct{}),
+		backoff:      reconnectBackoff,
 	}
 }
 
@@ -374,8 +376,11 @@ func (c *Connection) applyHandlers(client IRCClient) {
 	})
 }
 
+// reconnectBackoff is the wait before each further attempt; the last one repeats.
+var reconnectBackoff = []time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute}
+
 func (c *Connection) connectLoop() {
-	backoff := []time.Duration{5, 10, 30, 60, 120}
+	backoff := c.backoff
 	attempt := 0
 
 	for {
@@ -404,7 +409,16 @@ func (c *Connection) connectLoop() {
 		c.client = client
 		c.mu.Unlock()
 
+		c.mu.RLock()
+		before := c.connectedAt
+		c.mu.RUnlock()
 		err := client.Connect()
+		// Not Status(): OnDisconnect has already reset it by now.
+		c.mu.RLock()
+		if c.connectedAt != before {
+			attempt = 0 // it was up: start the backoff over
+		}
+		c.mu.RUnlock()
 		select {
 		case <-c.stopCh:
 			return // clean shutdown, not a failure
@@ -418,7 +432,7 @@ func (c *Connection) connectLoop() {
 			}
 			attempt++
 
-			log.Printf("[%s] connection failed: %v, retrying in %ds", c.server.Name, err, delay)
+			log.Printf("[%s] connection failed: %v, retrying in %s", c.server.Name, err, delay)
 			c.bus.Publish(Event{
 				Type:     EventError,
 				ServerID: c.server.ID,
@@ -432,7 +446,7 @@ func (c *Connection) connectLoop() {
 			c.setStatus(StatusDisconnected)
 
 			select {
-			case <-time.After(delay * time.Second):
+			case <-time.After(delay):
 			case <-c.stopCh:
 				return
 			}
