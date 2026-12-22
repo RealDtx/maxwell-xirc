@@ -579,12 +579,12 @@ func (s *MySQLStore) GetDownload(id int64) (*Download, error) {
 func (s *MySQLStore) CreateDownload(dl *Download) error {
 	now := time.Now()
 	result, err := s.db.Exec(
-		`INSERT INTO downloads (server_id, channel, bot_nick, pack_number, filename, filesize, downloaded_bytes, status, destination_path, error_message, peak_speed, average_speed, started_at, completed_at, created_at, auto_extract, target_dir, auto_subdir)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO downloads (server_id, channel, bot_nick, pack_number, filename, filesize, downloaded_bytes, status, destination_path, error_message, peak_speed, average_speed, started_at, completed_at, created_at, auto_extract, target_dir, auto_subdir, stats_only)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		dl.ServerID, dl.Channel, dl.BotNick, dl.PackNumber, dl.Filename, dl.Filesize,
 		dl.DownloadedBytes, dl.Status, dl.DestinationPath, dl.ErrorMessage,
 		dl.PeakSpeed, dl.AverageSpeed, dl.StartedAt, dl.CompletedAt, now, dl.AutoExtract,
-		dl.TargetDir, dl.AutoSubdir,
+		dl.TargetDir, dl.AutoSubdir, dl.StatsOnly,
 	)
 	if err != nil {
 		return err
@@ -619,7 +619,7 @@ func (s *MySQLStore) DeleteDownloads(ids []int64) (int64, error) {
 		args[i] = id
 	}
 	result, err := s.db.Exec(
-		"DELETE FROM downloads WHERE id IN ("+placeholders+") AND status IN ('completed','failed','cancelled')",
+		"DELETE FROM downloads WHERE id IN ("+placeholders+") AND status IN ('completed','failed','cancelled','needs_action')",
 		args...,
 	)
 	if err != nil {
