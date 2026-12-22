@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,13 +157,17 @@ func (c *RawClient) Connect() error {
 
 		case "CAP":
 			// CAP * ACK :sasl — server confirmed SASL capability
-			if useSASL && strings.Contains(parsed.trailing, "sasl") {
+			if useSASL && strings.Contains(parsed.trailing, "sasl") && slices.Contains(parsed.params, "NAK") {
+				return fmt.Errorf("server does not support SASL")
+			}
+			if useSASL && strings.Contains(parsed.trailing, "sasl") && slices.Contains(parsed.params, "ACK") {
 				c.send(conn, "AUTHENTICATE PLAIN")
 			}
 
 		case "AUTHENTICATE":
 			// Server is ready for our AUTHENTICATE payload
-			if useSASL && parsed.trailing == "+" {
+			// The challenge is usually "AUTHENTICATE +", but some servers send it without a colon.
+			if useSASL && (parsed.trailing == "+" || len(parsed.params) > 0 && parsed.params[0] == "+") {
 				payload := base64.StdEncoding.EncodeToString(
 					[]byte(fmt.Sprintf("%s\x00%s\x00%s", c.saslUser, c.saslUser, c.saslPass)))
 				c.send(conn, "AUTHENTICATE %s", payload)
