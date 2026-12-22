@@ -482,7 +482,20 @@ auth:
   trusted_networks: [192.168.1.0/24]   # empty = login always required
   trusted_role: admin                   # role granted to those clients: admin|user
   trusted_proxies: [127.0.0.1/32, "::1/128"]   # peers whose X-Forwarded-For/-Proto are trusted
+  allowed_hosts: []                     # further names that may skip login, e.g. [xirc.example.org]
 ```
+
+**Which names skip login.** A trusted client skips the login only when it opens
+xirc by IP address or by a local name: a name without a dot (`nas`) or one
+ending in `.localhost`, `.local`, `.lan`, `.internal` or `.home.arpa`. Any
+other name, such as a DynDNS name or the domain of your reverse proxy, must be
+listed in `allowed_hosts` (exact names, no port, no wildcard; environment:
+`XIRC_AUTH_ALLOWED_HOSTS`). Without this, any website could point its own name
+at your xirc and act through your browser. Login with a password works under
+every name. A reverse proxy must pass the original `Host` header on (the
+shipped templates do); one that replaces it with the backend address defeats
+this check. The log says `network login refused for host "…"` when a name is
+missing.
 
 `trusted_proxies` matters when xirc sits behind a reverse proxy: only
 requests whose immediate peer is in this list have their
@@ -515,7 +528,7 @@ Admins can edit most of `config.yaml` live under **Settings → System**, withou
 restarting or SSHing in: storage (downloads/temp folders, minimum free
 space), max parallel downloads, maintenance (search-result retention, index
 cap, how often it runs), and login (trusted networks, their role, trusted
-proxies — the same fields as [Users & login](#users--login) above). Changes
+proxies, allowed host names — the same fields as [Users & login](#users--login) above). Changes
 are validated, written to `config.yaml`, and applied to the running server
 immediately. The first save writes every editable key into `config.yaml`
 (defaults become explicit values) and leaves the file owned by the user xirc

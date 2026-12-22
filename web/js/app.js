@@ -3144,6 +3144,7 @@ document.addEventListener('alpine:init', () => {
                     trusted_networks: (s.auth.trusted_networks || []).join(', '),
                     trusted_role: s.auth.trusted_role,
                     trusted_proxies: (s.auth.trusted_proxies || []).join(', '),
+                    allowed_hosts: (s.auth.allowed_hosts || []).join(', '),
                 },
                 ui: { ...(s.ui || { help_default: 'first_time' }) },
                 discovery: {
@@ -3245,11 +3246,13 @@ document.addEventListener('alpine:init', () => {
             }
             const networks = this._systemSplit(this.systemForm.auth.trusted_networks);
             const proxies = this._systemSplit(this.systemForm.auth.trusted_proxies);
+            const hosts = this._systemSplit(this.systemForm.auth.allowed_hosts);
             if (this.me && this.me.via === 'network') {
                 const cur = this.systemSettings.settings.auth;
                 const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...(b || [])].sort());
                 const changed = networks.length === 0 || !same(networks, cur.trusted_networks)
-                    || !same(proxies, cur.trusted_proxies) || this.systemForm.auth.trusted_role !== cur.trusted_role;
+                    || !same(proxies, cur.trusted_proxies) || !same(hosts, cur.allowed_hosts)
+                    || this.systemForm.auth.trusted_role !== cur.trusted_role;
                 if (changed && !confirm("You're signed in through a trusted network. After saving you may need to log in with a user account. Continue?")) {
                     return;
                 }
@@ -3262,6 +3265,7 @@ document.addEventListener('alpine:init', () => {
                     trusted_networks: networks,
                     trusted_role: this.systemForm.auth.trusted_role,
                     trusted_proxies: proxies,
+                    allowed_hosts: hosts,
                 },
                 ui: { ...this.systemForm.ui },
                 discovery: {

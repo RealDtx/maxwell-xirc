@@ -33,6 +33,7 @@ func newAuthTestServer(t *testing.T, cfg config.AuthConfig) (*Server, db.Store) 
 func do(srv *Server, method, path, remote string, hdr map[string]string, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = remote
+	req.Host = "127.0.0.1"
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -66,6 +67,7 @@ func TestClientIP(t *testing.T) {
 	for _, c := range cases {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = c.remote
+		r.Host = "127.0.0.1"
 		if c.xff != "" {
 			r.Header.Set("X-Forwarded-For", c.xff)
 		}
@@ -83,6 +85,7 @@ func TestClientIP_MultipleHeaderLines(t *testing.T) {
 	a, _ := NewAuth(config.AuthConfig{TrustedRole: "admin", TrustedProxies: []string{"127.0.0.1/32", "::1/128"}}, nil, "")
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "127.0.0.1:5000"
+	r.Host = "127.0.0.1"
 	r.Header.Add("X-Forwarded-For", "192.168.1.5") // client-forged
 	r.Header.Add("X-Forwarded-For", "203.0.113.9") // appended by the trusted proxy
 	if got := a.clientIP(r).String(); got != "203.0.113.9" {
@@ -195,6 +198,7 @@ func TestAuthUpdateChangesTrustedNetworks(t *testing.T) {
 	}
 	req := httptest.NewRequest("GET", "/api/downloads", nil)
 	req.RemoteAddr = "192.168.1.5:1234"
+	req.Host = "127.0.0.1"
 	if p := a.networkPrincipal(req); p != nil {
 		t.Fatalf("before update: %+v", p)
 	}
@@ -234,6 +238,7 @@ func TestAuthUpdateRace(t *testing.T) {
 	}
 	req := httptest.NewRequest("GET", "/api/downloads", nil)
 	req.RemoteAddr = "192.168.1.5:1234"
+	req.Host = "127.0.0.1"
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

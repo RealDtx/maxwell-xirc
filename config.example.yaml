@@ -46,6 +46,10 @@ auth:
   trusted_networks: []           # e.g. [192.168.0.0/16]: these clients skip login
   trusted_role: admin            # role they get: admin | user
   trusted_proxies: [127.0.0.1/32, "::1/128"]  # peers whose X-Forwarded-* is believed
+  # Skipping login only works when xirc is opened by IP address or a local name
+  # (nas, *.local, *.lan, *.internal, *.localhost, *.home.arpa). List any other
+  # name here, e.g. [xirc.example.org].
+  allowed_hosts: []
 
 ui:
   # In-app help blocks: first_time (open until closed once, per browser),

@@ -84,6 +84,9 @@ type AuthConfig struct {
 	TrustedRole string `yaml:"trusted_role" json:"trusted_role"`
 	// TrustedProxies are peers whose X-Forwarded-For/-Proto headers are believed.
 	TrustedProxies []string `yaml:"trusted_proxies" json:"trusted_proxies"`
+	// AllowedHosts are further host names under which trusted-network clients
+	// skip login. IPs and local names (nas, *.local, *.lan, …) always count.
+	AllowedHosts []string `yaml:"allowed_hosts" json:"allowed_hosts"`
 }
 
 // UIConfig holds web UI behaviour defaults.
@@ -140,7 +143,7 @@ func (c *Config) Editable() Editable {
 		Maintenance: c.Maintenance,
 		// Cloned so decoding a request onto the result can't write into the
 		// live config's backing arrays.
-		Auth:      AuthConfig{slices.Clone(c.Auth.TrustedNetworks), c.Auth.TrustedRole, slices.Clone(c.Auth.TrustedProxies)},
+		Auth:      AuthConfig{slices.Clone(c.Auth.TrustedNetworks), c.Auth.TrustedRole, slices.Clone(c.Auth.TrustedProxies), slices.Clone(c.Auth.AllowedHosts)},
 		UI:        c.UI,
 		Discovery: DiscoveryConfig{slices.Clone(c.Discovery.Keywords), c.Discovery.NormalStaySeconds, c.Discovery.AggressiveStaySeconds},
 	}

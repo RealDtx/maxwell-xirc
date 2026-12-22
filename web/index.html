@@ -1749,6 +1749,13 @@
                                                    :title="systemLocked('auth.trusted_networks') ? 'Set by environment variable ' + systemEnvVar('auth.trusted_networks') : ''">
                                         </div>
                                         <div class="form-group">
+                                            <label>Host names that may skip login (comma-separated)</label>
+                                            <input type="text" x-model="systemForm.auth.allowed_hosts" placeholder="xirc.example.org"
+                                                   :disabled="systemLocked('auth.allowed_hosts')"
+                                                   :title="systemLocked('auth.allowed_hosts') ? 'Set by environment variable ' + systemEnvVar('auth.allowed_hosts') : ''">
+                                            <div class="text-xs" style="color:var(--text-muted); margin-top:4px;">Those networks only skip login when you open xirc by IP address or a local name (nas, *.local, *.lan, *.home.arpa, …). Add any other name you use here.</div>
+                                        </div>
+                                        <div class="form-group">
                                             <label>Role for those networks</label>
                                             <select x-model="systemForm.auth.trusted_role"
                                                     :disabled="systemLocked('auth.trusted_role')"

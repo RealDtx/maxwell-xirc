@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,6 +54,9 @@ type Auth struct {
 	// hostNets are the addresses the Docker host itself arrives from, set
 	// only when the published port is bound to loopback (XIRC_DOCKER_BIND).
 	hostNets []*net.IPNet
+
+	refusedMu sync.Mutex
+	refused   map[string]bool // host names already logged by logRefused
 }
 
 // authPolicy is the trusted-network login policy: which networks skip
@@ -62,7 +67,11 @@ type authPolicy struct {
 	trustedNets []*net.IPNet
 	proxies     []*net.IPNet
 	trustedRole string
+	// allowedHosts are normalised names accepted besides the local ones.
+	allowedHosts map[string]bool
 }
+
+var allowedHostRe = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)*$`)
 
 func parsePolicy(cfg config.AuthConfig) (*authPolicy, error) {
 	if cfg.TrustedRole != "admin" && cfg.TrustedRole != "user" {
@@ -76,7 +85,15 @@ func parsePolicy(cfg config.AuthConfig) (*authPolicy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("auth.trusted_proxies: %w", err)
 	}
-	return &authPolicy{nets, proxies, cfg.TrustedRole}, nil
+	hosts := map[string]bool{}
+	for _, s := range cfg.AllowedHosts {
+		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+		if !allowedHostRe.MatchString(h) {
+			return nil, fmt.Errorf("auth.allowed_hosts: %q is not a host name (no scheme, port, path or wildcard)", s)
+		}
+		hosts[h] = true
+	}
+	return &authPolicy{nets, proxies, cfg.TrustedRole, hosts}, nil
 }
 
 // ParseAuthPolicy validates cfg exactly like NewAuth/Update, without
@@ -254,10 +271,37 @@ func (a *Auth) principal(r *http.Request) *Principal {
 	}
 	// A proxy on the host also arrives via the gateway; it adds XFF, a local
 	// browser doesn't (and a forged XFF only drops this privilege).
-	if ip := remoteIP(r); ip != nil && inNets(ip, a.hostNets) && len(r.Header.Values("X-Forwarded-For")) == 0 {
+	if ip := remoteIP(r); ip != nil && inNets(ip, a.hostNets) && localHost(r.Host) && len(r.Header.Values("X-Forwarded-For")) == 0 {
 		return &Principal{Username: "host", Role: "admin", Via: "network"}
 	}
 	return a.networkPrincipal(r)
+}
+
+// hostName reduces a Host header to the name that is compared: no port, no
+// brackets, no trailing dot, lower case.
+func hostName(hostport string) string {
+	h := hostport
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		h = host
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(h, "[]"), "."))
+}
+
+// localHost reports whether the Host header is one a public DNS record can't
+// point at us: an IP literal, a single-label name or a reserved local suffix.
+// Network trust has no cookie, so without this any website could rebind its
+// own name to our address and act as the trusted client.
+func localHost(hostport string) bool {
+	h := hostName(hostport)
+	if net.ParseIP(h) != nil || h != "" && !strings.Contains(h, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".lan", ".internal", ".home.arpa"} {
+		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // networkPrincipal checks the trusted-proxy and trusted-network rules
@@ -265,10 +309,38 @@ func (a *Auth) principal(r *http.Request) *Principal {
 // can't mix old proxies with new networks within one resolution.
 func (a *Auth) networkPrincipal(r *http.Request) *Principal {
 	p := a.policy.Load()
-	if ip := clientIPFromProxies(r, p.proxies); ip != nil && inNets(ip, p.trustedNets) {
-		return &Principal{Username: "lan", Role: p.trustedRole, Via: "network"}
+	ip := clientIPFromProxies(r, p.proxies)
+	if ip == nil || !inNets(ip, p.trustedNets) {
+		return nil
 	}
-	return nil
+	if !localHost(r.Host) {
+		if h := hostName(r.Host); !p.allowedHosts[h] {
+			a.logRefused(h)
+			return nil
+		}
+	}
+	return &Principal{Username: "lan", Role: p.trustedRole, Via: "network"}
+}
+
+const maxRefusedHosts = 100
+
+// logRefused says, once per name, why a trusted client has to log in.
+func (a *Auth) logRefused(h string) {
+	if h == "" || len(h) > 253 {
+		return
+	}
+	a.refusedMu.Lock()
+	defer a.refusedMu.Unlock()
+	// ponytail: the client picks the name, so the set is capped; after
+	// maxRefusedHosts names nothing more is logged until a restart.
+	if a.refused[h] || len(a.refused) >= maxRefusedHosts {
+		return
+	}
+	if a.refused == nil {
+		a.refused = map[string]bool{}
+	}
+	a.refused[h] = true
+	log.Printf("network login refused for host %q: add it to auth.allowed_hosts", h)
 }
 
 // anonymousOK lists what a not-logged-in client may reach. Static assets are
