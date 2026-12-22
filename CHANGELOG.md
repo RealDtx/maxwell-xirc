@@ -5,6 +5,7 @@ Notable changes per release. Older releases: see the GitHub release pages.
 ## [Unreleased]
 
 ### Security
+- **Behaviour change: IRC server certificates can now be verified, per server.** New servers have **Verify certificate** on when SSL is used; an unverifiable certificate is refused and the error says which setting to change. Servers that already exist keep connecting unverified until you turn it on. DCC transfers over SSL stay unverified (bots have no verifiable certificates).
 - **Behaviour change: network login needs a local host name.** Clients on a trusted network (and the Docker host's browser) now skip the login only when xirc is opened by IP address or a local name (a name without a dot, `*.localhost`, `*.local`, `*.lan`, `*.internal`, `*.home.arpa`). Before, any website could point its own name at xirc and act as the trusted client (DNS rebinding). **If you use network login under a domain name, add that name** to the new setting `auth.allowed_hosts` (Settings → System, or `XIRC_AUTH_ALLOWED_HOSTS`). Login with a password works under every name.
 
 ## [v0.14.1-beta] - 2026-12-14

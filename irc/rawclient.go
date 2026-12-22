@@ -3,7 +3,9 @@ package irc
 import (
 	"bufio"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,11 +22,13 @@ const readTimeout = 3 * time.Minute
 
 // RawClient is a minimal stdlib IRC client implementing IRCClient.
 type RawClient struct {
-	addr     string // host:port
-	nick     string
-	user     string
-	realname string
-	useTLS   bool
+	addr      string // host:port
+	nick      string
+	user      string
+	realname  string
+	useTLS    bool
+	tlsVerify bool
+	rootCAs   *x509.CertPool // nil: the system's; tests set their own
 
 	// SASL credentials — set to enable SASL PLAIN authentication.
 	saslUser string
@@ -54,6 +58,7 @@ type RawClientConfig struct {
 	User         string
 	Realname     string
 	UseTLS       bool
+	TLSVerify    bool   // check the server certificate; off accepts any
 	SASLUser     string // leave empty to skip SASL
 	SASLPass     string
 	NickServPass string // leave empty to skip NickServ
@@ -67,6 +72,7 @@ func NewRawClient(cfg RawClientConfig) *RawClient {
 		user:         cfg.User,
 		realname:     cfg.Realname,
 		useTLS:       cfg.UseTLS,
+		tlsVerify:    cfg.TLSVerify,
 		saslUser:     cfg.SASLUser,
 		saslPass:     cfg.SASLPass,
 		nickServPass: cfg.NickServPass,
@@ -90,10 +96,18 @@ func (c *RawClient) dial() (net.Conn, error) {
 	if c.useTLS {
 		host, _, _ := net.SplitHostPort(c.addr)
 		dialer := &net.Dialer{Timeout: 30 * time.Second}
-		return tls.DialWithDialer(dialer, "tcp", c.addr, &tls.Config{
-			ServerName:         host,
-			InsecureSkipVerify: true, //nolint:gosec // IRC servers commonly use self-signed certs
+		conn, err := tls.DialWithDialer(dialer, "tcp", c.addr, &tls.Config{
+			ServerName: host,
+			RootCAs:    c.rootCAs,
+			// Off is a per-server choice: many IRC servers use self-signed certs.
+			// Never retried without verification when it fails.
+			InsecureSkipVerify: !c.tlsVerify, //nolint:gosec
 		})
+		var bad *tls.CertificateVerificationError
+		if errors.As(err, &bad) {
+			return nil, fmt.Errorf(`certificate of %s could not be verified: turn off "Verify certificate" for this server if you trust it (%w)`, host, err)
+		}
+		return conn, err
 	}
 	return net.DialTimeout("tcp", c.addr, 30*time.Second)
 }

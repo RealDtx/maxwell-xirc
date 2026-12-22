@@ -43,6 +43,7 @@ type Server struct {
 	Host         string   `json:"host"`
 	Port         int      `json:"port"`
 	SSL          bool     `json:"ssl"`
+	TLSVerify    bool     `json:"tls_verify"` // verify the server certificate when SSL is on
 	Nickname     string   `json:"nickname"`
 	AltNicknames []string `json:"alt_nicknames"`
 	AuthMethod   string   `json:"auth_method"`

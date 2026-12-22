@@ -164,7 +164,7 @@ document.addEventListener('alpine:init', () => {
         settingsServers: [],
         settingsChannels: [],
         settingsServerId: null,
-        serverForm: { id: null, name: '', host: '', port: 6667, nickname: '', ssl: false, auto_connect: false, enabled: true, discovery_mode: 'normal', discovery_on_connect: false },
+        serverForm: { id: null, name: '', host: '', port: 6667, nickname: '', ssl: false, tls_verify: true, auto_connect: false, enabled: true, discovery_mode: 'normal', discovery_on_connect: false },
         authPwVisible: false,
         nickReg: { open: false, email: '', busy: false, msg: '', ok: false },
         channelForm: { id: null, server_id: null, name: '', search_command: '', download_channel: '', search_bot: '', search_timeout: 10, auto_join: false, enabled: true },
@@ -748,7 +748,7 @@ document.addEventListener('alpine:init', () => {
                 const created = !srv;
                 if (created) {
                     if (!q.nick.trim()) throw new Error('Enter a nickname for the new server');
-                    srv = await api.createServer({ name: u.host, host: u.host, port: u.port, ssl: u.ssl, nickname: q.nick.trim(),
+                    srv = await api.createServer({ name: u.host, host: u.host, port: u.port, ssl: u.ssl, tls_verify: true, nickname: q.nick.trim(),
                         auto_connect: true, enabled: true, auth_method: 'none', auth_password: '',
                         discovery_mode: 'normal', discovery_on_connect: false });
                 }
@@ -2956,7 +2956,7 @@ document.addEventListener('alpine:init', () => {
             // auth_password is write-only: blank keeps the stored password.
             this.serverForm = server
                 ? Object.assign({ auth_method: 'none', discovery_mode: 'normal', discovery_on_connect: false }, server, { auth_password: '' })
-                : { id: null, name: '', host: '', port: 6667, nickname: '', ssl: false, auto_connect: false, enabled: true, auth_method: 'none', auth_password: '', discovery_mode: 'normal', discovery_on_connect: false };
+                : { id: null, name: '', host: '', port: 6667, nickname: '', ssl: false, tls_verify: true, auto_connect: false, enabled: true, auth_method: 'none', auth_password: '', discovery_mode: 'normal', discovery_on_connect: false };
             this.authPwVisible = false;
             this.nickReg = { open: false, email: '', busy: false, msg: '', ok: false };
             this.showServerForm = true;

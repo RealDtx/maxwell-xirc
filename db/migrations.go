@@ -170,6 +170,8 @@ func migrationStatements() []string {
 
 		`ALTER TABLE servers ADD COLUMN discovery_mode TEXT NOT NULL DEFAULT 'normal'`,
 		`ALTER TABLE servers ADD COLUMN discovery_on_connect BOOLEAN NOT NULL DEFAULT FALSE`,
+		// Off for existing rows; the API presets it on for new servers.
+		`ALTER TABLE servers ADD COLUMN tls_verify BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE TABLE IF NOT EXISTS discovered_channels (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			server_id INTEGER NOT NULL,

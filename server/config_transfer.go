@@ -44,6 +44,7 @@ type exportServer struct {
 	Host               string        `json:"host"`
 	Port               int           `json:"port"`
 	SSL                bool          `json:"ssl"`
+	TLSVerify          *bool         `json:"tls_verify"` // nil: the file is older than the setting
 	Nickname           string        `json:"nickname"`
 	AltNicknames       []string      `json:"alt_nicknames"`
 	AuthMethod         string        `json:"auth_method"`
@@ -78,7 +79,7 @@ func toExportServer(s db.Server) exportServer {
 	if alt == nil {
 		alt = []string{}
 	}
-	return exportServer{Name: s.Name, Host: s.Host, Port: s.Port, SSL: s.SSL, Nickname: s.Nickname,
+	return exportServer{Name: s.Name, Host: s.Host, Port: s.Port, SSL: s.SSL, TLSVerify: &s.TLSVerify, Nickname: s.Nickname,
 		AltNicknames: alt, AuthMethod: s.AuthMethod, AutoConnect: s.AutoConnect, Enabled: s.Enabled,
 		DiscoveryMode: s.DiscoveryMode, DiscoveryOnConnect: s.DiscoveryOnConnect,
 		Realms: []exportRealm{}}
@@ -90,6 +91,9 @@ func (e exportServer) applyTo(dst *db.Server) {
 	dst.Name, dst.Host, dst.Port, dst.SSL, dst.Nickname = e.Name, e.Host, e.Port, e.SSL, e.Nickname
 	dst.AltNicknames, dst.AuthMethod, dst.AutoConnect, dst.Enabled = e.AltNicknames, e.AuthMethod, e.AutoConnect, e.Enabled
 	dst.DiscoveryMode, dst.DiscoveryOnConnect = e.DiscoveryMode, e.DiscoveryOnConnect
+	if e.TLSVerify != nil { // else: off for a new server, as stored for an existing one
+		dst.TLSVerify = *e.TLSVerify
+	}
 	if dst.DiscoveryMode == "" {
 		dst.DiscoveryMode = "normal"
 	}
@@ -298,6 +302,9 @@ func (s *Server) planImport(f *configFile) ([]plannedItem, error) {
 		var exRealms []db.Realm
 		if ex := byName[es.Name]; ex != nil && it.Error == "" {
 			it.existing = ex
+			if es.TLSVerify == nil {
+				es.TLSVerify = &ex.TLSVerify // an old file must not switch verification off
+			}
 			if exRealms, err = s.store.GetRealms(ex.ID); err != nil {
 				return nil, err
 			}

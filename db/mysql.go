@@ -178,6 +178,8 @@ func mysqlMigrationStatements() []string {
 
 		`ALTER TABLE servers ADD COLUMN discovery_mode VARCHAR(20) NOT NULL DEFAULT 'normal'`,
 		`ALTER TABLE servers ADD COLUMN discovery_on_connect BOOLEAN NOT NULL DEFAULT FALSE`,
+		// Off for existing rows; the API presets it on for new servers.
+		`ALTER TABLE servers ADD COLUMN tls_verify BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE TABLE IF NOT EXISTS discovered_channels (
 			id BIGINT AUTO_INCREMENT PRIMARY KEY,
 			server_id BIGINT NOT NULL,
@@ -352,7 +354,7 @@ func (s *MySQLStore) Migrate() error {
 // --- Servers ---
 
 func (s *MySQLStore) GetServers() ([]Server, error) {
-	rows, err := s.db.Query("SELECT id, name, host, port, `ssl`, nickname, alt_nicknames, auth_method, auth_password, auto_connect, enabled, discovery_mode, discovery_on_connect, created_at, updated_at FROM servers ORDER BY name")
+	rows, err := s.db.Query("SELECT id, name, host, port, `ssl`, nickname, alt_nicknames, auth_method, auth_password, auto_connect, enabled, discovery_mode, discovery_on_connect, tls_verify, created_at, updated_at FROM servers ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +366,7 @@ func (s *MySQLStore) GetServers() ([]Server, error) {
 		var altJSON string
 		err := rows.Scan(&srv.ID, &srv.Name, &srv.Host, &srv.Port, &srv.SSL, &srv.Nickname,
 			&altJSON, &srv.AuthMethod, &srv.AuthPassword, &srv.AutoConnect, &srv.Enabled,
-			&srv.DiscoveryMode, &srv.DiscoveryOnConnect, &srv.CreatedAt, &srv.UpdatedAt)
+			&srv.DiscoveryMode, &srv.DiscoveryOnConnect, &srv.TLSVerify, &srv.CreatedAt, &srv.UpdatedAt)
 		if err != nil {
 			return nil, err
 		}
@@ -381,10 +383,10 @@ func (s *MySQLStore) GetServer(id int64) (*Server, error) {
 	var srv Server
 	var altJSON string
 	err := s.db.QueryRow(
-		"SELECT id, name, host, port, `ssl`, nickname, alt_nicknames, auth_method, auth_password, auto_connect, enabled, discovery_mode, discovery_on_connect, created_at, updated_at FROM servers WHERE id=?", id,
+		"SELECT id, name, host, port, `ssl`, nickname, alt_nicknames, auth_method, auth_password, auto_connect, enabled, discovery_mode, discovery_on_connect, tls_verify, created_at, updated_at FROM servers WHERE id=?", id,
 	).Scan(&srv.ID, &srv.Name, &srv.Host, &srv.Port, &srv.SSL, &srv.Nickname,
 		&altJSON, &srv.AuthMethod, &srv.AuthPassword, &srv.AutoConnect, &srv.Enabled,
-		&srv.DiscoveryMode, &srv.DiscoveryOnConnect, &srv.CreatedAt, &srv.UpdatedAt)
+		&srv.DiscoveryMode, &srv.DiscoveryOnConnect, &srv.TLSVerify, &srv.CreatedAt, &srv.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -405,9 +407,9 @@ func (s *MySQLStore) CreateServer(srv *Server) error {
 	}
 	now := time.Now()
 	result, err := s.db.Exec(
-		"INSERT INTO servers (name, host, port, `ssl`, nickname, alt_nicknames, auth_method, auth_password, auto_connect, enabled, discovery_mode, discovery_on_connect, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO servers (name, host, port, `ssl`, nickname, alt_nicknames, auth_method, auth_password, auto_connect, enabled, discovery_mode, discovery_on_connect, tls_verify, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		srv.Name, srv.Host, srv.Port, srv.SSL, srv.Nickname, string(altJSON),
-		srv.AuthMethod, srv.AuthPassword, srv.AutoConnect, srv.Enabled, srv.DiscoveryMode, srv.DiscoveryOnConnect, now, now,
+		srv.AuthMethod, srv.AuthPassword, srv.AutoConnect, srv.Enabled, srv.DiscoveryMode, srv.DiscoveryOnConnect, srv.TLSVerify, now, now,
 	)
 	if err != nil {
 		return err
@@ -425,9 +427,9 @@ func (s *MySQLStore) UpdateServer(srv *Server) error {
 	altJSON, _ := json.Marshal(srv.AltNicknames)
 	now := time.Now()
 	_, err := s.db.Exec(
-		"UPDATE servers SET name=?, host=?, port=?, `ssl`=?, nickname=?, alt_nicknames=?, auth_method=?, auth_password=?, auto_connect=?, enabled=?, discovery_mode=?, discovery_on_connect=?, updated_at=? WHERE id=?",
+		"UPDATE servers SET name=?, host=?, port=?, `ssl`=?, nickname=?, alt_nicknames=?, auth_method=?, auth_password=?, auto_connect=?, enabled=?, discovery_mode=?, discovery_on_connect=?, tls_verify=?, updated_at=? WHERE id=?",
 		srv.Name, srv.Host, srv.Port, srv.SSL, srv.Nickname, string(altJSON),
-		srv.AuthMethod, srv.AuthPassword, srv.AutoConnect, srv.Enabled, srv.DiscoveryMode, srv.DiscoveryOnConnect, now, srv.ID,
+		srv.AuthMethod, srv.AuthPassword, srv.AutoConnect, srv.Enabled, srv.DiscoveryMode, srv.DiscoveryOnConnect, srv.TLSVerify, now, srv.ID,
 	)
 	if err == nil {
 		srv.UpdatedAt = now

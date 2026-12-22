@@ -1144,6 +1144,14 @@
                                             <span class="toggle-slider"></span>
                                         </label>
                                     </div>
+                                    <div class="form-group" x-show="serverForm.ssl">
+                                        <label>Verify certificate</label>
+                                        <label class="toggle">
+                                            <input type="checkbox" x-model="serverForm.tls_verify" aria-label="Verify certificate"
+                                                   title="Turn off only for a server with a self-signed certificate that you trust">
+                                            <span class="toggle-slider"></span>
+                                        </label>
+                                    </div>
                                     <div class="form-group">
                                         <label>Auto Connect</label>
                                         <label class="toggle">

@@ -72,11 +72,12 @@ func newIRCClient(srv *db.Server) IRCClient {
 		nick = "mxirc"
 	}
 	cfg := RawClientConfig{
-		Addr:     addr,
-		Nick:     nick,
-		User:     nick,
-		Realname: "maXwell IRC XDCC client",
-		UseTLS:   srv.SSL,
+		Addr:      addr,
+		Nick:      nick,
+		User:      nick,
+		Realname:  "maXwell IRC XDCC client",
+		UseTLS:    srv.SSL,
+		TLSVerify: srv.TLSVerify,
 	}
 	switch srv.AuthMethod {
 	case "sasl":

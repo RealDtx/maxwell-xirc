@@ -149,7 +149,7 @@ func (req *serverRequest) validDiscoveryMode() bool {
 }
 
 func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
-	var req serverRequest
+	req := serverRequest{Server: db.Server{TLSVerify: true}} // new servers verify unless the request says otherwise
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -181,7 +181,13 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid id")
 		return
 	}
+	existing, err := s.store.GetServer(id)
+	if err != nil || existing == nil {
+		writeError(w, http.StatusNotFound, "server not found")
+		return
+	}
 	var req serverRequest
+	req.TLSVerify = existing.TLSVerify // decoding keeps it when the request omits it
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -193,11 +199,6 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	srv := req.Server
 	if strings.TrimSpace(srv.Nickname) == "" {
 		writeError(w, http.StatusBadRequest, "nickname is required")
-		return
-	}
-	existing, err := s.store.GetServer(id)
-	if err != nil || existing == nil {
-		writeError(w, http.StatusNotFound, "server not found")
 		return
 	}
 	srv.ID = id
