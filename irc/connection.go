@@ -52,8 +52,14 @@ type Connection struct {
 	identWait                 chan struct{} // closed on NickServ identification; nil when nobody waits
 	identSeen                 bool          // an identification signal arrived during this connection
 	onDownloadChannelDetected func(channel, detected string)
-	joined                    map[string]bool // lowercased channels we are in, from our own JOIN/PART/KICK
-	backoff                   []time.Duration // reconnectBackoff; a field so tests can shorten it
+	joined                    map[string]bool            // lowercased channels we are in, from our own JOIN/PART/KICK
+	backoff                   []time.Duration            // reconnectBackoff; a field so tests can shorten it
+	newClient                 func(*db.Server) IRCClient // newIRCClient; a field so tests can inject one
+
+	// pubMu serialises each status change with its event, so events arrive in
+	// the order of the states.
+	pubMu   sync.Mutex
+	retired bool // guarded by pubMu; set once the Manager has replaced us
 }
 
 // ConnectionStatusEvent is the Data payload for EventConnectionStatus events.
@@ -99,6 +105,7 @@ func NewConnection(server *db.Server, realms []db.Realm, bus *EventBus) *Connect
 		namesPending: make(map[string]chan []string),
 		pingDone:     make(chan struct{}),
 		backoff:      reconnectBackoff,
+		newClient:    newIRCClient,
 	}
 }
 
@@ -120,16 +127,37 @@ func (c *Connection) Status() ConnectionStatus {
 // connected or waiting to retry) and has not been told to stop. Status() can't
 // say that: it reads "disconnected" during the backoff.
 func (c *Connection) active() bool {
-	select {
-	case <-c.stopCh:
-		return false // the loop may still be winding down
-	default:
-	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.running
+	return c.running && !c.stopped() // a stopped loop may still be winding down
 }
+
+// stopped reports whether Disconnect or a typed QUIT has ended this connection.
+func (c *Connection) stopped() bool {
+	select {
+	case <-c.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// retire silences a connection the Manager has replaced: whatever its loop still
+// does must not be reported over the replacement's status.
+func (c *Connection) retire() {
+	c.pubMu.Lock()
+	defer c.pubMu.Unlock()
+	c.retired = true
+}
+
 func (c *Connection) setStatus(s ConnectionStatus) {
+	c.pubMu.Lock()
+	defer c.pubMu.Unlock()
+	// A stopped connection is not coming up again, even if its loop or a
+	// buffered welcome still says so.
+	if c.retired || s != StatusDisconnected && c.stopped() {
+		return
+	}
 	c.mu.Lock()
 	c.status = s
 	if s != StatusConnected {
@@ -416,12 +444,17 @@ func (c *Connection) connectLoop() {
 		c.mu.RLock()
 		srv := *c.server // RegisterNick may update auth fields concurrently
 		c.mu.RUnlock()
-		client := newIRCClient(&srv)
+		client := c.newClient(&srv)
 		c.applyHandlers(client)
 
 		c.mu.Lock()
 		c.client = client
 		c.mu.Unlock()
+		// Disconnect may have run before the client was stored, and so not
+		// closed it.
+		if c.stopped() {
+			return
+		}
 
 		c.mu.RLock()
 		before := c.connectedAt

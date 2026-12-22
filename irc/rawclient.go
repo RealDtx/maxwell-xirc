@@ -2,6 +2,7 @@ package irc
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -43,10 +44,10 @@ type RawClient struct {
 	onDisconnect func()
 	onRaw        func(line string)
 
-	mu        sync.Mutex
-	conn      net.Conn
-	done      chan struct{}
-	closeOnce sync.Once
+	mu     sync.Mutex
+	conn   net.Conn
+	ctx    context.Context // cancelled by Close: ends the dial, and the end is ours
+	cancel context.CancelFunc
 
 	readTimeout time.Duration // a field so tests can shorten it
 }
@@ -66,6 +67,7 @@ type RawClientConfig struct {
 
 // NewRawClient creates a new RawClient.
 func NewRawClient(cfg RawClientConfig) *RawClient {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &RawClient{
 		addr:         cfg.Addr,
 		nick:         cfg.Nick,
@@ -76,7 +78,8 @@ func NewRawClient(cfg RawClientConfig) *RawClient {
 		saslUser:     cfg.SASLUser,
 		saslPass:     cfg.SASLPass,
 		nickServPass: cfg.NickServPass,
-		done:         make(chan struct{}),
+		ctx:          ctx,
+		cancel:       cancel,
 		readTimeout:  readTimeout,
 	}
 }
@@ -117,23 +120,24 @@ func (c *RawClient) followNick(l *ircLine) {
 }
 
 func (c *RawClient) dial() (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 30 * time.Second} // covers the TLS handshake, too
 	if c.useTLS {
 		host, _, _ := net.SplitHostPort(c.addr)
-		dialer := &net.Dialer{Timeout: 30 * time.Second}
-		conn, err := tls.DialWithDialer(dialer, "tcp", c.addr, &tls.Config{
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{
 			ServerName: host,
 			RootCAs:    c.rootCAs,
 			// Off is a per-server choice: many IRC servers use self-signed certs.
 			// Never retried without verification when it fails.
 			InsecureSkipVerify: !c.tlsVerify, //nolint:gosec
-		})
+		}}
+		conn, err := tlsDialer.DialContext(c.ctx, "tcp", c.addr)
 		var bad *tls.CertificateVerificationError
 		if errors.As(err, &bad) {
 			return nil, fmt.Errorf(`certificate of %s could not be verified: turn off "Verify certificate" for this server if you trust it (%w)`, host, err)
 		}
 		return conn, err
 	}
-	return net.DialTimeout("tcp", c.addr, 30*time.Second)
+	return dialer.DialContext(c.ctx, "tcp", c.addr)
 }
 
 func (c *RawClient) send(conn net.Conn, format string, args ...interface{}) {
@@ -158,12 +162,22 @@ func writeLine(conn net.Conn, line string) {
 // NickServ IDENTIFY is sent after successful registration when NickServPass is set.
 func (c *RawClient) Connect() error {
 	conn, err := c.dial()
+	// Checked under mu: a Close from here on finds conn and closes it.
+	c.mu.Lock()
+	closed := c.ctx.Err() != nil
+	if !closed && err == nil {
+		c.conn = conn
+	}
+	c.mu.Unlock()
+	if closed { // while we were dialing: say nothing to the server
+		if err == nil {
+			conn.Close()
+		}
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.conn = conn
-	c.mu.Unlock()
 
 	defer func() {
 		conn.Close()
@@ -274,17 +288,13 @@ func (c *RawClient) Connect() error {
 			return fmt.Errorf("server error: %s", parsed.trailing)
 		}
 
-		select {
-		case <-c.done:
+		if c.ctx.Err() != nil {
 			return nil
-		default:
 		}
 	}
 
-	select {
-	case <-c.done:
+	if c.ctx.Err() != nil {
 		return nil // we closed it
-	default:
 	}
 	if err := scanner.Err(); err != nil {
 		return err
@@ -293,9 +303,9 @@ func (c *RawClient) Connect() error {
 }
 
 func (c *RawClient) Close() {
+	c.cancel() // first: ends a dial, and tells Connect it was us
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.closeOnce.Do(func() { close(c.done) }) // first, so Connect sees it was us
 	if c.conn != nil {
 		fmt.Fprintf(c.conn, "QUIT :bye\r\n") //nolint:errcheck
 		c.conn.Close()

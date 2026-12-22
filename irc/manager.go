@@ -174,6 +174,7 @@ func (m *Manager) ReloadServer(serverID int64) error {
 	if existing, ok := m.connections[serverID]; ok {
 		wasActive = existing.active()
 		existing.Disconnect()
+		existing.retire() // after its "disconnected", before the replacement speaks
 		delete(m.connections, serverID)
 	}
 	if !srv.Enabled {
