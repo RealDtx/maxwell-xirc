@@ -20,6 +20,12 @@ type BufferedMessage struct {
 	MsgType   string    `json:"msg_type"` // "privmsg" or "notice"
 }
 
+// Anyone who messages us creates a buffer and a log file, so both are bounded.
+const (
+	maxLogFiles = 64
+	maxBuffers  = 2000
+)
+
 // MessageBuffer is an in-memory ring buffer per (server_id, channel).
 // It subscribes to the EventBus and buffers EventIRCMessage events.
 type MessageBuffer struct {
@@ -101,13 +107,18 @@ func (mb *MessageBuffer) Stop() {
 		close(mb.stopCh)
 		mb.logMu.Lock()
 		defer mb.logMu.Unlock()
-		for key, file := range mb.logFiles {
-			if err := file.Close(); err != nil {
-				log.Printf("message buffer: close log file %s failed: %v", key, err)
-			}
-		}
-		mb.logFiles = make(map[string]*os.File)
+		mb.closeLogFiles()
 	})
+}
+
+// closeLogFiles must be called with logMu held.
+func (mb *MessageBuffer) closeLogFiles() {
+	for key, file := range mb.logFiles {
+		if err := file.Close(); err != nil {
+			log.Printf("message buffer: close log file %s failed: %v", key, err)
+		}
+	}
+	mb.logFiles = make(map[string]*os.File)
 }
 
 func (mb *MessageBuffer) key(serverID int64, channel string) string {
@@ -125,8 +136,25 @@ func (mb *MessageBuffer) append(serverID int64, channel string, msg BufferedMess
 		buf = buf[len(buf)-mb.cap:]
 	}
 	mb.bufs[k] = buf
+	if len(mb.bufs) > maxBuffers {
+		mb.dropQuietest()
+	}
 	mb.mu.Unlock()
 	mb.writeLogLine(serverID, channel, msg)
+}
+
+// dropQuietest removes the buffer whose last message is the oldest. It must be
+// called with mu held. Its log file stays.
+// ponytail: scans every key for each new one past the limit; keep a heap if that shows up in profiles.
+func (mb *MessageBuffer) dropQuietest() {
+	var oldest string
+	var at time.Time
+	for k, buf := range mb.bufs {
+		if last := buf[len(buf)-1].Timestamp; oldest == "" || last.Before(at) {
+			oldest, at = k, last
+		}
+	}
+	delete(mb.bufs, oldest)
 }
 
 func (mb *MessageBuffer) writeLogLine(serverID int64, channel string, msg BufferedMessage) {
@@ -138,14 +166,18 @@ func (mb *MessageBuffer) writeLogLine(serverID int64, channel string, msg Buffer
 	channelSafe := strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(channel)
 	dir := filepath.Join(mb.logDir, fmt.Sprintf("%d", serverID))
 	path := filepath.Join(dir, channelSafe+".log")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		log.Printf("message buffer: create log dir %s failed: %v", dir, err)
 		return
 	}
 	f := mb.logFiles[path]
 	if f == nil {
+		// ponytail: close-all instead of LRU; add an LRU if reopening shows up in profiles
+		if len(mb.logFiles) >= maxLogFiles {
+			mb.closeLogFiles()
+		}
 		var err error
-		f, err = os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
 		if err != nil {
 			log.Printf("message buffer: open log file %s failed: %v", path, err)
 			return
