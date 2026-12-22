@@ -195,10 +195,22 @@ elif command -v go >/dev/null && [[ -f "$REPO_DIR/go.mod" ]] && \
     BIN_SRC="$WORK/xirc"
 elif A="$(goarch)"; then
     say "Downloading the newest release for linux-${A}…"
-    URL="$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases" \
-        | grep -o "https://[^\"]*/xirc-linux-${A}\"" | head -1 | tr -d '"')" || true
-    if [[ -n "$URL" ]]; then
-        curl -fsSL -o "$WORK/xirc" "$URL" && chmod +x "$WORK/xirc" && BIN_SRC="$WORK/xirc"
+    RELEASES="$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases")" || true
+    URL="$(grep -o "https://[^\"]*/xirc-linux-${A}\"" <<<"$RELEASES" | head -1 | tr -d '"')" || true
+    if [[ -n "$URL" ]] && curl -fsSL -o "$WORK/xirc" "$URL"; then
+        SUMS_URL="${URL%/*}/SHA256SUMS"   # same release as the binary
+        # Ask the release list, so a failed download never counts as "has none".
+        if grep -qF "\"$SUMS_URL\"" <<<"$RELEASES"; then
+            curl -fsSL -o "$WORK/SHA256SUMS" "$SUMS_URL" \
+                && verify_sha256 "$WORK/xirc" "xirc-linux-${A}" "$WORK/SHA256SUMS" \
+                || { say "! Could not verify xirc-linux-${A} against SHA256SUMS. Nothing installed."; exit 1; }
+            say "✓ Checksum matches SHA256SUMS"
+        else
+            say "! This release has no SHA256SUMS, so the download can't be checked."
+            ask_yn "Install it anyway?" n a
+            [[ $a == y ]] || { say "Nothing installed."; exit 1; }
+        fi
+        chmod +x "$WORK/xirc" && BIN_SRC="$WORK/xirc"
     fi
 fi
 if [[ -z "$BIN_SRC" ]]; then

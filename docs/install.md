@@ -50,6 +50,11 @@ The wizard:
    temporary directory if a Go toolchain matching `go.mod`'s version is on
    `PATH`, else downloads the newest release asset for your architecture
    (`amd64`/`arm64`/`armv7`) from GitHub, else stops with instructions.
+   A download is checked against the release's `SHA256SUMS`; if that check
+   fails, the wizard stops. For a release without that file (older ones) it
+   asks before installing, default no. This catches damaged or swapped
+   downloads, not a compromised GitHub account: whoever can replace the
+   binary there can replace the checksums too.
    Nothing is written into the checkout, so a re-run after `git pull`
    always builds fresh.
 3. **Creates the `xirc` system user** (no login shell) if it doesn't exist.

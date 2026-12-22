@@ -39,6 +39,9 @@ jobs:
       - name: Build AMD64
         run: GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o xirc-linux-amd64 .
 
+      - name: Checksums
+        run: sha256sum xirc-linux-* > SHA256SUMS
+
       - name: Release notes from CHANGELOG.md
         # The "## [<tag>]" section, up to the next "## " heading; empty if missing.
         run: awk -v tag="[${GITHUB_REF_NAME}]" '/^## /{p = index($0, tag) > 0; next} p' CHANGELOG.md > release-notes.md 2>/dev/null || true
@@ -51,6 +54,7 @@ jobs:
             xirc-linux-arm64
             xirc-linux-armv7
             xirc-linux-amd64
+            SHA256SUMS
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 

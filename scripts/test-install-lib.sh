@@ -35,6 +35,13 @@ DB_DRIVER=mysql DB_DSN='xirc:pw@tcp(mariadb:3306)/xirc' MYSQL_ROOT_PASSWORD="" M
 render_override my_db_net >"$tmp/override.yaml"
 grep -q "name: my_db_net" "$tmp/override.yaml" || { echo "FAIL override: network name"; fail=1; }
 
+printf 'binary\n' >"$tmp/bin"
+printf '%s  xirc-linux-amd64\n' "$(sha256sum "$tmp/bin" | cut -d' ' -f1)" >"$tmp/SHA256SUMS"
+verify_sha256 "$tmp/bin" xirc-linux-amd64 "$tmp/SHA256SUMS" || { echo "FAIL sha256: right hash rejected"; fail=1; }
+verify_sha256 "$tmp/bin" xirc-linux-arm64 "$tmp/SHA256SUMS" && { echo "FAIL sha256: accepted a missing entry"; fail=1; }
+echo damaged >>"$tmp/bin"
+verify_sha256 "$tmp/bin" xirc-linux-amd64 "$tmp/SHA256SUMS" && { echo "FAIL sha256: accepted a wrong hash"; fail=1; }
+
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
     compose=../deploy/docker-compose.yaml
     for c in sqlite bundled remote; do

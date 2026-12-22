@@ -15,6 +15,15 @@ env_quote() {
     printf "'%s'" "$1"
 }
 
+# verify_sha256 file name sums — file must match name's entry in sums
+# (sha256sum output format). Fails on a mismatch or a missing entry.
+verify_sha256() {
+    local want got
+    want="$(awk -v n="$2" '$2 == n {print $1; exit}' "$3")"
+    got="$(sha256sum "$1" | cut -d' ' -f1)"
+    [[ -n "$want" && "$got" == "$want" ]]
+}
+
 # lan_subnets — reads `ip -o -4 route show scope link`, prints "home CIDR" or
 # "vpn CIDR" per private subnet; container/VM bridges and down links skipped.
 lan_subnets() {
