@@ -654,9 +654,15 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		// offer simply times out.
 		e.cancelAtBot(dl.ServerID, ev.Nick)
 		msg := fmt.Sprintf("Filename mismatch — expected %q, bot sent %q; not downloaded", dl.ExpectedFilename, offer.Filename)
-		dl.Status = "failed"
-		dl.ErrorMessage = msg
-		if err := e.store.UpdateDownload(dl); err != nil {
+		offered := *dl
+		if err := e.queue.Update(dl.ID, func(cur *db.Download) bool {
+			if cur.Status == "cancelled" {
+				return false
+			}
+			cur.Filename, cur.Filesize, cur.ExpectedFilename = offered.Filename, offered.Filesize, offered.ExpectedFilename
+			cur.Status, cur.ErrorMessage = "failed", msg
+			return true
+		}); err != nil {
 			log.Printf("failed to mark download %d mismatched: %v", dl.ID, err)
 		}
 		e.bus.Publish(irc.Event{
@@ -666,13 +672,19 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		e.TryDispatchQueued()
 		return
 	}
-	dl.Status = "downloading"
-	dl.ErrorMessage = ""
-	dl.SSL = offer.SSL
-	startedAt := time.Now()
-	dl.StartedAt = &startedAt
-	if err := e.store.UpdateDownload(dl); err != nil {
-		log.Printf("failed to update download %d with offer details: %v", dl.ID, err)
+	offered, startedAt := *dl, time.Now()
+	if err := e.queue.Update(dl.ID, func(cur *db.Download) bool {
+		if cur.Status == "cancelled" { // cancelled while the offer was in flight
+			return false
+		}
+		cur.Filename, cur.Filesize, cur.ExpectedFilename = offered.Filename, offered.Filesize, offered.ExpectedFilename
+		cur.Status, cur.ErrorMessage = "downloading", ""
+		cur.SSL, cur.StartedAt = offer.SSL, &startedAt
+		return true
+	}); err != nil {
+		log.Printf("ignoring offer for download %d: %v", dl.ID, err)
+		e.cancelAtBot(dl.ServerID, ev.Nick)
+		return
 	}
 
 	// Check disk space
@@ -907,7 +919,12 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	// The DCC transfer is done. Mark "processing" (not counted as active, so
 	// the freed slot can be reused immediately) and publish it so the UI
 	// stops showing "downloading" while the move/extraction run.
-	if err := e.queue.MarkProcessing(downloadID, destPath); err != nil {
+	if err := e.queue.MarkProcessing(downloadID, destPath); errors.Is(err, ErrStatus) {
+		// Cancelled before CancelTransfer could reach this transfer.
+		log.Printf("discarding %s: %v", destPath, err)
+		os.Remove(destPath)
+		return
+	} else if err != nil {
 		log.Printf("failed to mark download %d processing: %v", downloadID, err)
 	}
 	e.bus.Publish(irc.Event{

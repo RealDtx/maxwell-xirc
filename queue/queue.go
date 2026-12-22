@@ -1,14 +1,17 @@
 package queue
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/RealDtx/maxwell-irc/db"
 )
 
 type Queue struct {
+	mu    sync.Mutex // guards every read-modify-write, see Update
 	store db.Store
 }
 
@@ -37,99 +40,118 @@ func (q *Queue) Add(serverID int64, channel, botNick string, packNumber int, fil
 	return dl, nil
 }
 
+// ErrStatus is returned when a download's current status doesn't allow the
+// requested change (e.g. retrying a running download).
+var ErrStatus = errors.New("not possible in the download's current status")
+
+// Update is the only way to change an existing download row: read, change and
+// write happen under one lock, so a progress flush can't write back a row it
+// read before the user cancelled. fn returns false to refuse the change.
+// ponytail: one lock for all downloads; targeted UPDATEs if it ever contends.
+func (q *Queue) Update(id int64, fn func(dl *db.Download) bool) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	dl, err := q.store.GetDownload(id)
+	if err != nil {
+		return err
+	}
+	if !fn(dl) {
+		return fmt.Errorf("download %d is %s: %w", id, dl.Status, ErrStatus)
+	}
+	return q.store.UpdateDownload(dl)
+}
+
 // MarkProcessing marks a download as having finished its DCC transfer and
 // entered post-processing (moving/hooks/extraction). It is not counted as
 // "downloading" by the dispatcher, so the freed slot can be reused
-// immediately while post-processing continues in the background.
+// immediately while post-processing continues in the background. A download
+// the user cancelled is refused.
 func (q *Queue) MarkProcessing(id int64, destPath string) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.Status = "processing"
-	dl.DestinationPath = destPath
-	dl.DownloadedBytes = dl.Filesize
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		if dl.Status == "cancelled" {
+			return false
+		}
+		dl.Status = "processing"
+		dl.DestinationPath = destPath
+		dl.DownloadedBytes = dl.Filesize
+		return true
+	})
 }
 
 func (q *Queue) MarkCompleted(id int64, destPath string, peakSpeed, avgSpeed int64) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	now := time.Now()
-	dl.Status = "completed"
-	dl.CompletedAt = &now
-	dl.DestinationPath = destPath
-	dl.DownloadedBytes = dl.Filesize
-	dl.PeakSpeed = peakSpeed
-	dl.AverageSpeed = avgSpeed
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		now := time.Now()
+		dl.Status = "completed"
+		dl.CompletedAt = &now
+		dl.DestinationPath = destPath
+		dl.DownloadedBytes = dl.Filesize
+		dl.PeakSpeed = peakSpeed
+		dl.AverageSpeed = avgSpeed
+		return true
+	})
 }
 
+// MarkFailed records a failure; a download the user cancelled stays cancelled.
 func (q *Queue) MarkFailed(id int64, errMsg string) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.Status = "failed"
-	dl.ErrorMessage = errMsg
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		if dl.Status == "cancelled" {
+			return false
+		}
+		dl.Status = "failed"
+		dl.ErrorMessage = errMsg
+		return true
+	})
 }
 
 // SetMessage records a note on a download without changing its status,
 // e.g. a completed download whose file could not be moved where intended.
 func (q *Queue) SetMessage(id int64, msg string) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.ErrorMessage = msg
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool { dl.ErrorMessage = msg; return true })
 }
 
 func (q *Queue) MarkNeedsAction(id int64, msg string) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.Status = "needs_action"
-	dl.ErrorMessage = msg
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		if dl.Status == "cancelled" {
+			return false
+		}
+		dl.Status = "needs_action"
+		dl.ErrorMessage = msg
+		return true
+	})
 }
 
 func (q *Queue) Cancel(id int64) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.Status = "cancelled"
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		switch dl.Status {
+		case "completed", "processing": // the file is already here
+			return false
+		}
+		dl.Status = "cancelled"
+		return true
+	})
 }
 
 func (q *Queue) Retry(id int64) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.Status = "queued"
-	dl.ErrorMessage = ""
-	if dl.ExpectedFilename != "" { // re-check the offer against what we wanted
-		dl.Filename, dl.ExpectedFilename = dl.ExpectedFilename, ""
-	}
-	dl.DownloadedBytes = 0
-	dl.SSL = false
-	dl.StartedAt = nil
-	dl.CompletedAt = nil
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		switch dl.Status {
+		case "failed", "cancelled", "needs_action":
+		default:
+			return false
+		}
+		dl.Status = "queued"
+		dl.ErrorMessage = ""
+		if dl.ExpectedFilename != "" { // re-check the offer against what we wanted
+			dl.Filename, dl.ExpectedFilename = dl.ExpectedFilename, ""
+		}
+		dl.DownloadedBytes = 0
+		dl.SSL = false
+		dl.StartedAt = nil
+		dl.CompletedAt = nil
+		return true
+	})
 }
 
 func (q *Queue) MoveToFront(id int64) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-
 	floor := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	queued, err := q.store.GetDownloads("queued")
@@ -164,28 +186,20 @@ func (q *Queue) MoveToFront(id int64) error {
 		}
 	}
 
-	dl.CreatedAt = target
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool { dl.CreatedAt = target; return true })
 }
 
 func (q *Queue) UpdateDestinationPath(id int64, path string) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.DestinationPath = path
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool { dl.DestinationPath = path; return true })
 }
 
 func (q *Queue) UpdateProgress(id int64, bytesReceived, peakSpeed, avgSpeed int64) error {
-	dl, err := q.store.GetDownload(id)
-	if err != nil {
-		return err
-	}
-	dl.DownloadedBytes = bytesReceived
-	dl.PeakSpeed = peakSpeed
-	dl.AverageSpeed = avgSpeed
-	return q.store.UpdateDownload(dl)
+	return q.Update(id, func(dl *db.Download) bool {
+		dl.DownloadedBytes = bytesReceived
+		dl.PeakSpeed = peakSpeed
+		dl.AverageSpeed = avgSpeed
+		return true
+	})
 }
 
 // RequeueInterrupted sets all "downloading" status downloads back to "queued",

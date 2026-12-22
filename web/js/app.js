@@ -1988,11 +1988,11 @@ document.addEventListener('alpine:init', () => {
         },
 
         cancelDownload(id) {
-            api.cancelDownload(id).then(() => this.loadDownloads()).catch(console.error);
+            api.cancelDownload(id).catch(e => alert('Cancel failed: ' + e.message)).then(() => this.loadDownloads());
         },
 
         retryDownload(id) {
-            api.retryDownload(id).then(() => this.loadDownloads()).catch(console.error);
+            api.retryDownload(id).catch(e => alert('Retry failed: ' + e.message)).then(() => this.loadDownloads());
         },
 
         moveToFront(id) {

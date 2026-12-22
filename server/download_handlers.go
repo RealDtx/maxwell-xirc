@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/RealDtx/maxwell-irc/db"
 	"github.com/RealDtx/maxwell-irc/irc"
+	"github.com/RealDtx/maxwell-irc/queue"
 	"github.com/RealDtx/maxwell-irc/routing"
 )
 
@@ -134,7 +136,10 @@ func (s *Server) handleCancelDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.engine.CancelTransfer(req.DownloadID) // interrupts active TCP transfer if running
-	if err := s.engine.Queue().Cancel(req.DownloadID); err != nil {
+	if err := s.engine.Queue().Cancel(req.DownloadID); errors.Is(err, queue.ErrStatus) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -191,12 +196,14 @@ func (s *Server) handleRetryDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "download engine not initialized")
 		return
 	}
-	if err := s.engine.Queue().Retry(req.DownloadID); err != nil {
+	if err := s.engine.Queue().Retry(req.DownloadID); errors.Is(err, queue.ErrStatus) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.engine.TryDispatchQueued() // start it now, not on the next minute sweep
-	s.engine.TryDispatchQueued() // start the retried download if a slot is free
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "queued"})
 }
@@ -335,12 +342,22 @@ func (s *Server) handleSetAutoExtract(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "download not found")
 		return
 	}
-	dl.AutoExtract = req.AutoExtract
-	if err := s.store.UpdateDownload(dl); err != nil {
+	if err := s.updateDownload(dl, func(d *db.Download) { d.AutoExtract = req.AutoExtract }); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"auto_extract": req.AutoExtract})
+}
+
+// updateDownload changes a download under the queue's lock, so a concurrent
+// progress flush or cancel isn't overwritten. Without an engine (tests) it
+// writes the row the caller loaded.
+func (s *Server) updateDownload(dl *db.Download, fn func(*db.Download)) error {
+	if s.engine == nil {
+		fn(dl)
+		return s.store.UpdateDownload(dl)
+	}
+	return s.engine.Queue().Update(dl.ID, func(cur *db.Download) bool { fn(cur); return true })
 }
 
 func clampSubdirDepth(d int) int {
@@ -504,8 +521,7 @@ func (s *Server) handleSetDownloadTarget(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "download not found")
 		return
 	}
-	dl.TargetDir = targetDir
-	if err := s.store.UpdateDownload(dl); err != nil {
+	if err := s.updateDownload(dl, func(d *db.Download) { d.TargetDir = targetDir }); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
