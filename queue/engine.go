@@ -79,6 +79,10 @@ type Engine struct {
 	activeTransfers map[int64]*dcc.Transfer
 	activeDestPaths map[string]int // base filenames of temp files in use, counted
 	cancels         map[int64]int  // Cancel calls per download, see cancelCount
+	// resumes holds the transfers waiting for a DCC ACCEPT, see resumeKey.
+	// Guarded by transferMu.
+	resumes  map[string]*resumeWait
+	sendCTCP func(serverID int64, nick, payload string) error // a field so tests can play the bot
 }
 
 func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCfg *config.StorageConfig, maxConcurrent int) *Engine {
@@ -93,7 +97,9 @@ func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCf
 		activeTransfers: make(map[int64]*dcc.Transfer),
 		activeDestPaths: make(map[string]int),
 		cancels:         make(map[int64]int),
+		resumes:         make(map[string]*resumeWait),
 	}
+	e.sendCTCP = e.ircCTCP
 	if storageCfg != nil {
 		e.storage = *storageCfg
 	}
@@ -137,12 +143,13 @@ func (e *Engine) SetPassive(ports, publicIP string) {
 }
 
 // Cancel cancels a download: the bot is told, a waiting request or running
-// transfer is dropped. The status is written first, under the pump's lock, so
-// the pack can't be requested again once its pending slot is free. A refused
-// cancel (ErrStatus) touches neither the bot nor the transfer.
+// transfer is dropped and its partial file deleted. The status is written
+// first, under the pump's lock, so the pack can't be requested again once its
+// pending slot is free. A refused cancel (ErrStatus) touches neither the bot
+// nor the transfer.
 func (e *Engine) Cancel(downloadID int64) error {
 	e.pumpMu.Lock()
-	was, waiting, err := e.queue.cancel(downloadID)
+	was, file, err := e.queue.cancel(downloadID)
 	var pending *PendingRequest
 	if err == nil {
 		pending = e.takePending(downloadID)
@@ -151,14 +158,18 @@ func (e *Engine) Cancel(downloadID int64) error {
 	if err != nil {
 		return err
 	}
-	if waiting != "" { // discard the file that was waiting for a decision
-		if err := os.Remove(waiting); err != nil && !os.IsNotExist(err) {
-			log.Printf("download %d: removing %s: %v", downloadID, waiting, err)
+	if file != "" {
+		if was != "conflict" { // else it is the finished file, waiting for a decision
+			file += ".part"
+		}
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			log.Printf("download %d: removing %s: %v", downloadID, file, err)
 		}
 	}
 
 	e.transferMu.Lock()
 	e.cancels[downloadID]++
+	e.wakeResumeLocked(downloadID)
 	tr := e.activeTransfers[downloadID]
 	e.transferMu.Unlock()
 	if pending != nil {
@@ -174,7 +185,7 @@ func (e *Engine) Cancel(downloadID int64) error {
 		}
 	}
 	if tr != nil {
-		tr.Cancel()
+		tr.Discard()
 	}
 	return nil
 }
@@ -669,6 +680,10 @@ func (e *Engine) handleMessage(ev irc.Event) {
 	}
 
 	msg := data["message"]
+	if accept, err := dcc.ParseDCCAccept(msg); err == nil {
+		e.acceptResume(ev.ServerID, ev.Nick, accept)
+		return
+	}
 	offer, err := dcc.ParseDCCSend(msg)
 	if err != nil {
 		return // Not a DCC SEND, ignore
@@ -792,6 +807,7 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		}
 	}
 
+	prevPath, prevSize := dl.DestinationPath, dl.Filesize // of an earlier attempt
 	dl.Filename = offer.Filename
 	dl.Filesize = offer.Size
 	e.mu.RLock()
@@ -818,6 +834,9 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		e.TryDispatchQueued()
 		return
 	}
+	st, _ := e.runtime()
+	destPath, have := e.claimTempPath(prevPath, prevSize, offer, st.TempDir)
+	release := func() { e.releaseName(filepath.Base(destPath)) }
 	offered, startedAt := *dl, time.Now()
 	if err := e.queue.Update(dl.ID, func(cur *db.Download) bool {
 		if cur.Status == "cancelled" { // cancelled while the offer was in flight
@@ -826,27 +845,35 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		cur.Filename, cur.Filesize, cur.ExpectedFilename = offered.Filename, offered.Filesize, offered.ExpectedFilename
 		cur.Status, cur.ErrorMessage = "downloading", ""
 		cur.SSL, cur.StartedAt = offer.SSL, &startedAt
+		cur.DestinationPath = destPath
 		return true
 	}); errors.Is(err, ErrStatus) {
+		release()
 		log.Printf("ignoring offer for download %d: %v", dl.ID, err)
 		e.cancelAtBot(dl.ServerID, ev.Nick)
 		e.TryDispatchQueued()
 		return
 	} else if err != nil {
+		release()
 		e.cancelAtBot(dl.ServerID, ev.Nick)
 		e.failDownload(dl.ID, "saving the offer failed: "+err.Error())
 		return
 	}
+	e.takeOverPath(dl.ID, destPath)
+	if prevPath != "" && prevPath != destPath { // nothing will resume it now
+		os.Remove(prevPath + ".part")
+	}
 
 	// Check disk space
-	st, _ := e.runtime()
 	if err := os.MkdirAll(st.TempDir, 0755); err != nil {
+		release()
 		e.cancelAtBot(dl.ServerID, ev.Nick)
 		e.failDownload(dl.ID, "failed to create temp dir: "+err.Error())
 		return
 	}
 
-	if err := checkSpace(st.TempDir, st.DownloadsDir, offer.Size, st.MinFreeSpace); err != nil {
+	if err := checkSpace(st.TempDir, st.DownloadsDir, offer.Size, have, st.MinFreeSpace); err != nil {
+		release()
 		e.cancelAtBot(dl.ServerID, ev.Nick)
 		e.failDownload(dl.ID, err.Error())
 		e.bus.Publish(irc.Event{
@@ -859,35 +886,64 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		return
 	}
 
-	e.transferMu.Lock()
-	destPath := e.uniqueDestPathLocked(offer.Filename, st.TempDir)
-	e.activeDestPaths[filepath.Base(destPath)]++
-	e.transferMu.Unlock()
-
 	// Start transfer in goroutine
 	e.wg.Add(1)
 	go e.startTransfer(dl, ev.Nick, offer, destPath, passivePorts)
 }
 
-// startTransfer runs off the event loop: answering a passive offer can block for
-// seconds (public IP lookup), and offers arriving meanwhile must not be lost.
+// startTransfer runs off the event loop: negotiating a resume or answering a
+// passive offer can block for seconds, and messages arriving meanwhile must
+// not be lost (the DCC ACCEPT is one of them).
 func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer, destPath string, passivePorts string) {
 	defer e.wg.Done()
+	name := filepath.Base(destPath)
+	cancels := e.cancelCount(dl.ID)
+	// abandoned gives up if the download was cancelled, or we are shutting
+	// down, while we were getting ready.
+	abandoned := func() bool {
+		select {
+		case <-e.stopCh:
+			e.releaseName(name)
+			return true
+		default:
+		}
+		if e.cancelCount(dl.ID) == cancels {
+			return false
+		}
+		e.releaseName(name)
+		e.TryDispatchQueued()
+		return true
+	}
+
+	// A retry may reuse the path while the previous attempt is still closing.
+	for start := time.Now(); e.holders(name) > 1; time.Sleep(10 * time.Millisecond) {
+		if abandoned() {
+			return
+		}
+		if time.Since(start) > 10*time.Second {
+			e.releaseName(name)
+			e.cancelAtBot(dl.ServerID, bot)
+			e.failDownload(dl.ID, "the previous attempt still holds the partial file; retry")
+			return
+		}
+	}
+
+	pos, unconfirmed := e.negotiateResume(dl.ID, dl.ServerID, bot, offer, destPath)
+	if abandoned() {
+		return
+	}
+
 	var listener net.Listener
-	release := func() { e.releaseName(filepath.Base(destPath)) }
 	if offer.Passive {
-		cancels := e.cancelCount(dl.ID)
 		l, err := e.answerPassive(dl.ServerID, bot, offer, passivePorts)
-		if e.cancelCount(dl.ID) != cancels { // cancelled while we were answering
+		if abandoned() {
 			if l != nil {
 				l.Close()
 			}
-			release()
-			e.TryDispatchQueued()
 			return
 		}
 		if err != nil {
-			release()
+			e.releaseName(name)
 			log.Printf("download %d: %v", dl.ID, err)
 			e.cancelAtBot(dl.ServerID, bot)
 			e.failDownload(dl.ID, err.Error())
@@ -896,13 +952,28 @@ func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer,
 		listener = l
 	}
 
-	e.runTransfer(dl.ID, offer, destPath, listener)
+	e.runTransfer(dl.ID, offer, destPath, listener, func(tr *dcc.Transfer) {
+		if pos > 0 {
+			tr.SetResume(pos)
+		}
+		if unconfirmed {
+			tr.SetUnconfirmed()
+		}
+	})
+}
+
+// holders counts who holds a temp file name.
+func (e *Engine) holders(name string) int {
+	e.transferMu.Lock()
+	defer e.transferMu.Unlock()
+	return e.activeDestPaths[name]
 }
 
 // checkSpace checks temp_dir, where the data is written, and downloads_dir
-// too when it is on another filesystem and so receives a copy.
-func checkSpace(tempDir, downloadsDir string, size int64, minFree string) error {
-	if err := dcc.CheckDiskSpace(tempDir, size, minFree); err != nil {
+// too when it is on another filesystem and so receives a copy. have is what
+// temp_dir holds of the file already (a partial one to resume or overwrite).
+func checkSpace(tempDir, downloadsDir string, size, have int64, minFree string) error {
+	if err := dcc.CheckDiskSpace(tempDir, max(size-have, 0), minFree); err != nil {
 		return err
 	}
 	var temp, dl syscall.Stat_t
@@ -914,7 +985,7 @@ func checkSpace(tempDir, downloadsDir string, size int64, minFree string) error 
 
 // uniqueDestPathLocked returns a unique destination path for filename under
 // tempDir, inserting a numeric counter before the extension when the plain
-// name is already in use (active transfer or existing final file on disk).
+// name is already in use (active transfer, finished or partial file on disk).
 // tempDir is passed in (the caller's own runtime() snapshot) rather than
 // read live here, so it matches the dir handleMessage just MkdirAll'd —
 // a concurrent SetRuntime can't point this at a directory that doesn't
@@ -935,6 +1006,9 @@ func (e *Engine) uniqueDestPathLocked(filename, tempDir string) string {
 		}
 		if _, err := os.Stat(candidate); err == nil {
 			continue // final file already exists at this path
+		}
+		if _, err := os.Lstat(candidate + ".part"); err == nil {
+			continue // another download's partial file
 		}
 		return candidate
 	}
@@ -999,15 +1073,8 @@ func (e *Engine) answerPassive(serverID int64, bot string, offer *dcc.DCCOffer, 
 		return nil, fmt.Errorf("passive DCC: %w", err)
 	}
 	reply, err := dcc.PassiveReply(offer, ip, port)
-	var conn *irc.Connection
-	if err == nil && e.ircMgr != nil {
-		conn = e.ircMgr.GetConnection(serverID)
-	}
-	if err == nil && conn == nil {
-		err = fmt.Errorf("no IRC connection for server %d", serverID)
-	}
 	if err == nil {
-		err = conn.SendCTCP(bot, reply)
+		err = e.sendCTCP(serverID, bot, reply)
 	}
 	if err != nil {
 		l.Close()
@@ -1017,11 +1084,14 @@ func (e *Engine) answerPassive(serverID int64, bot string, offer *dcc.DCCOffer, 
 	return l, nil
 }
 
-func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath string, listener net.Listener) {
+func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath string, listener net.Listener, setup ...func(*dcc.Transfer)) {
 	progressCh := make(chan dcc.TransferProgress, 64)
 	tr := dcc.NewTransfer(offer, destPath, progressCh)
 	if listener != nil {
 		tr.SetListener(listener)
+	}
+	for _, fn := range setup {
+		fn(tr)
 	}
 
 	// Register the active transfer so CancelTransfer can reach it.
@@ -1031,7 +1101,7 @@ func (e *Engine) runTransfer(downloadID int64, offer *dcc.DCCOffer, destPath str
 	// A Cancel that ran before the registration found no transfer. It writes
 	// the status first, so it is visible here.
 	if dl, err := e.store.GetDownload(downloadID); err == nil && dl.Status == "cancelled" {
-		tr.Cancel()
+		tr.Discard()
 	}
 	// The same for Stop, which closes stopCh before cancelling the others.
 	select {

@@ -126,21 +126,23 @@ func (q *Queue) Cancel(id int64) error {
 	return err
 }
 
-// cancel is Cancel, also reporting the status the download had before and, for
-// one that was waiting on a conflict, the file to discard.
-func (q *Queue) cancel(id int64) (was, waiting string, err error) {
+// cancel is Cancel, also reporting the status the download had before and the
+// path it claimed: its partial file or, for one that was waiting on a
+// conflict, the finished file. Either is to be discarded.
+func (q *Queue) cancel(id int64) (was, path string, err error) {
 	err = q.Update(id, func(dl *db.Download) bool {
 		was = dl.Status
 		switch was {
 		case "completed", "processing": // the file is already here
 			return false
 		case "conflict":
-			waiting, dl.DestinationPath, dl.ErrorMessage = dl.DestinationPath, "", ""
+			dl.ErrorMessage = ""
 		}
+		path, dl.DestinationPath = dl.DestinationPath, ""
 		dl.Status = "cancelled"
 		return true
 	})
-	return was, waiting, err
+	return was, path, err
 }
 
 func (q *Queue) Retry(id int64) error {
@@ -215,18 +217,24 @@ func (q *Queue) UpdateProgress(id int64, bytesReceived, peakSpeed, avgSpeed int6
 }
 
 // RequeueInterrupted recovers from an unclean shutdown, at startup.
-// "downloading" rows are queued again. A "processing" row whose file is still
-// at its temporary path wasn't moved yet: it stays as it is, for the engine to
-// place. Any other "processing" row is completed: the file was moved, only the
-// rest of the post-processing was interrupted.
+// "downloading" rows are queued again, keeping the path of their .part to
+// resume from; one whose file is already complete counts as "processing".
+// A "processing" row whose file is still at its temporary path wasn't moved
+// yet: it stays as it is, for the engine to place. Any other "processing" row
+// is completed: the file was moved, only the rest of the post-processing was
+// interrupted.
 func (q *Queue) RequeueInterrupted() error {
 	downloads, err := q.store.GetDownloads("downloading")
 	if err != nil {
 		return err
 	}
 	for _, dl := range downloads {
-		dl.Status = "queued"
-		dl.StartedAt = nil
+		// A crash right after the last byte: the .part has its final name.
+		if info, err := os.Lstat(dl.DestinationPath); err == nil && info.Mode().IsRegular() && info.Size() == dl.Filesize {
+			dl.Status = "processing"
+		} else {
+			dl.Status, dl.StartedAt = "queued", nil
+		}
 		if err := q.store.UpdateDownload(&dl); err != nil {
 			return err
 		}

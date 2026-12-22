@@ -233,10 +233,28 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The server's downloads go with it. Cancelling the live ones ends their
+	// transfers; the partial files of all of them are removed afterwards.
+	rows, err := s.store.GetDownloads("")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var gone []db.Download
+	for _, d := range rows {
+		if d.ServerID != id {
+			continue
+		}
+		gone = append(gone, d)
+		if s.engine != nil && (d.Status == "queued" || d.Status == "downloading") {
+			s.engine.Cancel(d.ID) // refused only if it has just finished
+		}
+	}
 	if err := s.store.DeleteServer(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.removeParts(gone)
 	if s.ircMgr != nil {
 		s.ircMgr.RemoveServer(id)
 	}

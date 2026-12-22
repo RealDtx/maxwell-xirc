@@ -1,6 +1,7 @@
 package dcc
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -39,6 +40,9 @@ type Transfer struct {
 	conn          net.Conn
 	listener      net.Listener // passive DCC: wait for the sender to connect here
 	cancelled     bool
+	resume        int64           // position agreed with DCC RESUME; 0 = from the start
+	unconfirmed   bool            // see SetUnconfirmed
+	discard       bool            // remove the .part: Discard, or it is another file
 	ctx           context.Context // done when cancelled: aborts dial and TLS handshake
 	stop          context.CancelFunc
 }
@@ -51,7 +55,8 @@ const passiveAcceptTimeout = 2 * time.Minute
 // A var so tests can shorten it.
 var idleTimeout = 2 * time.Minute
 
-// Cancel interrupts an in-progress transfer by closing the underlying TCP connection.
+// Cancel interrupts an in-progress transfer by closing the underlying TCP
+// connection. The .part stays, so the download can be resumed; see Discard.
 func (t *Transfer) Cancel() {
 	t.mu.Lock()
 	t.cancelled = true
@@ -159,8 +164,7 @@ func (t *Transfer) AverageSpeed() int64 {
 	if elapsed <= 0 {
 		return 0
 	}
-	received := t.bytesReceived
-	return int64(float64(received) / elapsed)
+	return int64(float64(t.bytesReceived-t.resume) / elapsed) // this session only
 }
 
 func (t *Transfer) Start() (err error) {
@@ -189,15 +193,19 @@ func (t *Transfer) Start() (err error) {
 		return ErrCancelled
 	}
 
-	// Always start afresh: without a DCC RESUME handshake the bot sends from
-	// byte 0, so appending to an old .part would corrupt the file.
-	file, err := os.Create(t.partPath)
+	file, err := t.openPart()
 	if err != nil {
-		return fmt.Errorf("creating part file: %w", err)
+		return err
 	}
+	// The .part is kept on errors and on Cancel, to be resumed later.
 	defer func() {
-		if err != nil { // a partial file can't be resumed, don't leave it behind
-			file.Close()
+		if err == nil {
+			return
+		}
+		file.Close()
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+		if t.discard {
 			os.Remove(t.partPath)
 		}
 	}()
@@ -206,7 +214,14 @@ func (t *Transfer) Start() (err error) {
 
 	buf := make([]byte, 64*1024) // 64KB read buffer
 	var lastProgressTime time.Time
-	var lastProgressBytes int64
+	lastProgressBytes := t.resume
+	// Up to here the sender repeats what the .part holds already.
+	var overlapEnd int64
+	var onDisk []byte
+	if t.verifies() {
+		overlapEnd = t.resume + ResumeOverlap
+		onDisk = make([]byte, len(buf))
+	}
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(idleTimeout))
@@ -215,7 +230,20 @@ func (t *Transfer) Start() (err error) {
 			n = int(t.offer.Size - t.bytesReceived) // never store more than was offered
 		}
 		if n > 0 {
-			if _, writeErr := file.Write(buf[:n]); writeErr != nil {
+			data := buf[:n]
+			if k := min(int64(n), overlapEnd-t.bytesReceived); k > 0 {
+				if _, readFileErr := file.ReadAt(onDisk[:k], t.bytesReceived); readFileErr != nil {
+					return fmt.Errorf("reading part file: %w", readFileErr)
+				}
+				if !bytes.Equal(onDisk[:k], data[:k]) {
+					t.mu.Lock()
+					t.discard = true
+					t.mu.Unlock()
+					return ErrResumeMismatch
+				}
+				data = data[k:]
+			}
+			if _, writeErr := file.Write(data); writeErr != nil {
 				return fmt.Errorf("writing to file: %w", writeErr)
 			}
 
@@ -256,7 +284,7 @@ func (t *Transfer) Start() (err error) {
 				totalElapsed := now.Sub(t.startTime).Seconds()
 				var avgSpeed int64
 				if totalElapsed > 0 {
-					avgSpeed = int64(float64(received) / totalElapsed)
+					avgSpeed = int64(float64(received-t.resume) / totalElapsed)
 				}
 
 				select {
@@ -296,7 +324,7 @@ func (t *Transfer) Start() (err error) {
 		totalElapsed := time.Since(t.startTime).Seconds()
 		var avgSpeed int64
 		if totalElapsed > 0 {
-			avgSpeed = int64(float64(t.bytesReceived) / totalElapsed)
+			avgSpeed = int64(float64(t.bytesReceived-t.resume) / totalElapsed)
 		}
 		select {
 		case t.progressCh <- TransferProgress{
@@ -328,4 +356,37 @@ func (t *Transfer) Start() (err error) {
 	}
 
 	return nil
+}
+
+// verifies reports whether the sender first has to repeat ResumeOverlap bytes
+// of the .part, from the agreed position or, unconfirmed, from 0.
+func (t *Transfer) verifies() bool { return t.resume > 0 || t.unconfirmed }
+
+// openPart opens the .part for writing: emptied, or, to continue one,
+// positioned after the bytes the sender has to repeat.
+func (t *Transfer) openPart() (*os.File, error) {
+	if !t.verifies() {
+		file, err := os.Create(t.partPath)
+		if err != nil {
+			return nil, fmt.Errorf("creating part file: %w", err)
+		}
+		return file, nil
+	}
+	file, err := os.OpenFile(t.partPath, os.O_RDWR, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening part file: %w", err)
+	}
+	end := t.resume + ResumeOverlap
+	info, err := file.Stat()
+	if err == nil && info.Size() < end {
+		err = fmt.Errorf("part file changed: %d bytes, expected at least %d", info.Size(), end)
+	}
+	if err == nil {
+		_, err = file.Seek(end, io.SeekStart)
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }

@@ -67,8 +67,8 @@ func TestIdleSenderTimesOut(t *testing.T) {
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Errorf("silent sender: err=%v after %s, want a timeout error within 2s", err, time.Since(start))
 	}
-	if _, statErr := os.Stat(dst + ".part"); !os.IsNotExist(statErr) {
-		t.Errorf(".part left behind: %v", statErr)
+	if b, _ := os.ReadFile(dst + ".part"); string(b) != "1" { // kept for a resume
+		t.Errorf(".part holds %q, want %q", b, "1")
 	}
 }
 

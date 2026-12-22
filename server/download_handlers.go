@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -334,18 +335,14 @@ func (s *Server) handleDeleteDownloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var rows []db.Download
 	for _, id := range req.IDs {
 		dl, err := s.store.GetDownload(id)
 		if err != nil {
 			log.Printf("delete: fetching download %d: %v", id, err)
 			continue
 		}
-		if dl.DestinationPath != "" {
-			partPath := dl.DestinationPath + ".part"
-			if err := os.Remove(partPath); err != nil && !os.IsNotExist(err) {
-				log.Printf("delete: removing part file %s: %v", partPath, err)
-			}
-		}
+		rows = append(rows, *dl)
 	}
 
 	n, err := s.store.DeleteDownloads(req.IDs)
@@ -353,7 +350,26 @@ func (s *Server) handleDeleteDownloads(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.removeParts(rows)
 	writeJSON(w, http.StatusOK, map[string]int64{"deleted": n})
+}
+
+// removeParts deletes the partial files of those rows that are gone from the
+// database. rows are as they were before the delete.
+func (s *Server) removeParts(rows []db.Download) {
+	for _, dl := range rows {
+		// A completed download has none: a .part beside its file isn't ours.
+		if dl.DestinationPath == "" || dl.Status == "completed" {
+			continue
+		}
+		if _, err := s.store.GetDownload(dl.ID); !errors.Is(err, sql.ErrNoRows) {
+			continue // not deleted
+		}
+		partPath := dl.DestinationPath + ".part"
+		if err := os.Remove(partPath); err != nil && !os.IsNotExist(err) {
+			log.Printf("removing part file %s: %v", partPath, err)
+		}
+	}
 }
 
 func (s *Server) handleClearDownloads(w http.ResponseWriter, r *http.Request) {
@@ -374,18 +390,9 @@ func (s *Server) handleClearDownloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dls, dlsErr := s.store.GetDownloads(req.Status)
-	if dlsErr != nil {
-		log.Printf("clear: fetching downloads by status %q: %v", req.Status, dlsErr)
-	} else {
-		for _, dl := range dls {
-			if dl.DestinationPath != "" {
-				partPath := dl.DestinationPath + ".part"
-				if err := os.Remove(partPath); err != nil && !os.IsNotExist(err) {
-					log.Printf("clear: removing part file %s: %v", partPath, err)
-				}
-			}
-		}
+	rows, rowsErr := s.store.GetDownloads(req.Status)
+	if rowsErr != nil {
+		log.Printf("clear: fetching downloads by status %q: %v", req.Status, rowsErr)
 	}
 
 	n, err := s.store.DeleteDownloadsByStatus(req.Status)
@@ -393,6 +400,7 @@ func (s *Server) handleClearDownloads(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.removeParts(rows)
 	writeJSON(w, http.StatusOK, map[string]int64{"deleted": n})
 }
 
