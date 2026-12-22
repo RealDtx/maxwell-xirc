@@ -157,7 +157,7 @@ func mysqlMigrationStatements() []string {
 		`ALTER TABLE realms ADD COLUMN dcc_ssl VARCHAR(16) NOT NULL DEFAULT ''`,
 		`ALTER TABLE realms ADD COLUMN index_expiry_days INT NOT NULL DEFAULT 30`,
 
-		`ALTER TABLE parse_patterns ADD COLUMN tags TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE parse_patterns ADD COLUMN tags TEXT NOT NULL`,
 		`ALTER TABLE parse_patterns ADD COLUMN server_id INTEGER`,
 		`ALTER TABLE parse_patterns ADD COLUMN channel VARCHAR(255) NOT NULL DEFAULT ''`,
 
