@@ -179,10 +179,16 @@ func (s *Server) applySettings(e config.Editable) (warnings, errs []string, err 
 	}
 	s.setStorageDirs(e.Storage.DownloadsDir, e.Storage.TempDir)
 	if s.auth != nil {
+		old := s.auth.policy.Load()
 		if err := s.auth.Update(e.Auth); err != nil {
 			// e.Auth was already validated by ParseAuthPolicy in validateSettings,
 			// so Update should never fail here — log rather than silently drop it.
 			log.Printf("settings: auth.Update failed after passing validation: %v", err)
+		}
+		// Network logins must prove their access again. Kick after Update: an
+		// upgrade still in flight is re-checked against the new policy.
+		if !old.equal(s.auth.policy.Load()) {
+			s.wsHub.KickNetwork()
 		}
 	}
 	if s.settings.maint != nil {

@@ -67,7 +67,11 @@ func (f *wsFixture) login(name string) map[string]string {
 func (f *wsFixture) dial(hdr map[string]string) *websocket.Conn {
 	f.t.Helper()
 	n := f.srv.wsHub.ClientCount()
-	conn, _, err := websocket.DefaultDialer.Dial(f.url, http.Header{"Cookie": {hdr["Cookie"]}})
+	h := http.Header{}
+	for k, v := range hdr {
+		h.Set(k, v)
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(f.url, h)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -191,4 +195,84 @@ func TestWebSocketReadLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantClosed(t, conn, websocket.CloseMessageTooBig)
+}
+
+// newWSSettingsFixture is newSettingsTestServer (10.0.0.0/8 is admin without
+// login) with a live hub. The dialer comes from 127.0.0.1, a trusted proxy,
+// so X-Forwarded-For puts it on the trusted network.
+func newWSSettingsFixture(t *testing.T) (f *wsFixture, network, session *websocket.Conn) {
+	t.Helper()
+	srv, _, _ := newSettingsTestServer(t, 3)
+	bus := irc.NewEventBus()
+	srv.wsHub = wsPkg.NewHub(bus)
+	srv.wsHub.Start()
+	t.Cleanup(srv.wsHub.Stop)
+	if err := srv.store.CreateUser(&db.User{Username: "bob", Role: "user", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	f = &wsFixture{t, srv, srv.store, bus, "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"}
+	return f, f.dial(map[string]string{"X-Forwarded-For": "10.0.0.1"}), f.dial(f.login("bob"))
+}
+
+func (f *wsFixture) saveSettings(body string) {
+	f.t.Helper()
+	if w := adminDo(f.t, f.srv, "PUT", "/api/settings", body); w.Code != http.StatusOK {
+		f.t.Fatalf("PUT %s: %d %s", body, w.Code, w.Body.String())
+	}
+}
+
+func TestWebSocketPolicyChangeClosesNetworkClients(t *testing.T) {
+	for name, body := range map[string]string{
+		"networks":      `{"auth": {"trusted_networks": ["192.168.0.0/16"]}}`,
+		"proxies":       `{"auth": {"trusted_proxies": []}}`,
+		"role":          `{"auth": {"trusted_role": "user"}}`,
+		"allowed hosts": `{"auth": {"allowed_hosts": ["xirc.example.org"]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, network, session := newWSSettingsFixture(t)
+			f.saveSettings(body)
+			wantClosed(t, network, websocket.ClosePolicyViolation)
+			f.bus.Publish(irc.Event{Type: irc.EventNotification})
+			f.received(session)
+		})
+	}
+}
+
+func TestWebSocketUnchangedPolicyKeepsClients(t *testing.T) {
+	f, network, session := newWSSettingsFixture(t)
+	for _, body := range []string{
+		`{"downloads": {"max_concurrent": 5}}`,
+		// The same policy in other words.
+		`{"auth": {"trusted_networks": ["10.0.0.0/8", "10.0.0.0/8"], "trusted_role": "admin", "trusted_proxies": ["::1", "127.0.0.1/32"], "allowed_hosts": []}}`,
+	} {
+		f.saveSettings(body)
+	}
+	f.bus.Publish(irc.Event{Type: irc.EventNotification})
+	f.received(network)
+	f.received(session)
+}
+
+// The policy changes after the middleware let the upgrade in, but before the
+// hub knows the client, so the kick can't reach it.
+func TestWebSocketPolicyChangedDuringUpgrade(t *testing.T) {
+	f, _, _ := newWSSettingsFixture(t)
+	ts := httptest.NewServer(f.srv.auth.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := f.srv.auth.Update(config.AuthConfig{TrustedRole: "admin"}); err != nil {
+			t.Error(err)
+		}
+		f.srv.handleWebSocket(w, r)
+	})))
+	defer ts.Close()
+	// Straight from the loopback address, trusted only until Update.
+	if err := f.srv.auth.Update(config.AuthConfig{TrustedRole: "admin", TrustedNetworks: []string{"127.0.0.0/8"}}); err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	wantClosed(t, conn, websocket.CloseAbnormalClosure)
 }

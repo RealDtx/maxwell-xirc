@@ -201,3 +201,30 @@ func TestSettingsPut_AllowedHosts(t *testing.T) {
 		t.Errorf("rejected PUT mutated live allowed_hosts: %v", got)
 	}
 }
+
+func TestDockerHostRuleAllowedHosts(t *testing.T) {
+	srv, _ := newAuthTestServer(t, config.AuthConfig{AllowedHosts: []string{"xirc.example.org"}})
+	srv.auth.hostNets = dockerHostNets("127.0.0.1", "eth0\t00000000\t010012AC\t0003\n")
+	get := func(host string, hdr map[string]string) int {
+		return doHost(srv, "GET", "/api/users", "172.18.0.1:5000", host, hdr, "").Code
+	}
+	if code := get("XIRC.example.org.:8085", nil); code != http.StatusOK {
+		t.Errorf("listed name: got %d want 200", code)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	get("proxied.example", map[string]string{"X-Forwarded-For": "203.0.113.9"})
+	if buf.Len() != 0 {
+		t.Errorf("a proxied request is not the host's browser: %s", buf.String())
+	}
+	for range 2 {
+		if code := get("other.example.org", nil); code != http.StatusUnauthorized {
+			t.Errorf("unlisted name: got %d want 401", code)
+		}
+	}
+	want := `network login refused for host "other.example.org": add it to auth.allowed_hosts`
+	if strings.Count(buf.String(), want) != 1 {
+		t.Errorf("want one line %q, got:\n%s", want, buf.String())
+	}
+}

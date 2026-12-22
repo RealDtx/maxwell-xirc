@@ -63,6 +63,17 @@ func (h *Hub) Kick(userID int64) {
 	if h == nil || userID == 0 {
 		return
 	}
+	h.kick(userID)
+}
+
+// KickNetwork disconnects all clients that got in without a user account.
+func (h *Hub) KickNetwork() {
+	if h != nil {
+		h.kick(0)
+	}
+}
+
+func (h *Hub) kick(userID int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch, c := range h.clients {

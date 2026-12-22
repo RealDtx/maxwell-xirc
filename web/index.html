@@ -1753,7 +1753,7 @@
                                             <input type="text" x-model="systemForm.auth.allowed_hosts" placeholder="xirc.example.org"
                                                    :disabled="systemLocked('auth.allowed_hosts')"
                                                    :title="systemLocked('auth.allowed_hosts') ? 'Set by environment variable ' + systemEnvVar('auth.allowed_hosts') : ''">
-                                            <div class="text-xs" style="color:var(--text-muted); margin-top:4px;">Those networks only skip login when you open xirc by IP address or a local name (nas, *.local, *.lan, *.home.arpa, …). Add any other name you use here.</div>
+                                            <div class="text-xs" style="color:var(--text-muted); margin-top:4px;">Skipping the login (those networks, or the Docker host's browser) only works when you open xirc by IP address or a local name (nas, *.local, *.lan, *.home.arpa, …). Add any other name you use here.</div>
                                         </div>
                                         <div class="form-group">
                                             <label>Role for those networks</label>

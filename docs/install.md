@@ -485,8 +485,8 @@ auth:
   allowed_hosts: []                     # further names that may skip login, e.g. [xirc.example.org]
 ```
 
-**Which names skip login.** A trusted client skips the login only when it opens
-xirc by IP address or by a local name: a name without a dot (`nas`) or one
+**Which names skip login.** A trusted client (the Docker host's browser too)
+skips the login only when it opens xirc by IP address or by a local name: a name without a dot (`nas`) or one
 ending in `.localhost`, `.local`, `.lan`, `.internal` or `.home.arpa`. Any
 other name, such as a DynDNS name or the domain of your reverse proxy, must be
 listed in `allowed_hosts` (exact names, no port, no wildcard; environment:

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -94,6 +95,21 @@ func parsePolicy(cfg config.AuthConfig) (*authPolicy, error) {
 		hosts[h] = true
 	}
 	return &authPolicy{nets, proxies, cfg.TrustedRole, hosts}, nil
+}
+
+// equal reports whether two policies grant the same access; order, repeats
+// and spelling in the lists don't count.
+func (p *authPolicy) equal(q *authPolicy) bool {
+	return p.trustedRole == q.trustedRole && maps.Equal(netSet(p.trustedNets), netSet(q.trustedNets)) &&
+		maps.Equal(netSet(p.proxies), netSet(q.proxies)) && maps.Equal(p.allowedHosts, q.allowedHosts)
+}
+
+func netSet(nets []*net.IPNet) map[string]bool {
+	set := map[string]bool{}
+	for _, n := range nets {
+		set[n.String()] = true
+	}
+	return set
 }
 
 // ParseAuthPolicy validates cfg exactly like NewAuth/Update, without
@@ -271,7 +287,7 @@ func (a *Auth) principal(r *http.Request) *Principal {
 	}
 	// A proxy on the host also arrives via the gateway; it adds XFF, a local
 	// browser doesn't (and a forged XFF only drops this privilege).
-	if ip := remoteIP(r); ip != nil && inNets(ip, a.hostNets) && localHost(r.Host) && len(r.Header.Values("X-Forwarded-For")) == 0 {
+	if ip := remoteIP(r); ip != nil && inNets(ip, a.hostNets) && len(r.Header.Values("X-Forwarded-For")) == 0 && a.hostAllowed(r, a.policy.Load()) {
 		return &Principal{Username: "host", Role: "admin", Via: "network"}
 	}
 	return a.networkPrincipal(r)
@@ -313,13 +329,24 @@ func (a *Auth) networkPrincipal(r *http.Request) *Principal {
 	if ip == nil || !inNets(ip, p.trustedNets) {
 		return nil
 	}
-	if !localHost(r.Host) {
-		if h := hostName(r.Host); !p.allowedHosts[h] {
-			a.logRefused(h)
-			return nil
-		}
+	if !a.hostAllowed(r, p) {
+		return nil
 	}
 	return &Principal{Username: "lan", Role: p.trustedRole, Via: "network"}
+}
+
+// hostAllowed reports whether a client that would skip the login may do so
+// under this Host header, and logs the refusal if not.
+func (a *Auth) hostAllowed(r *http.Request, p *authPolicy) bool {
+	if localHost(r.Host) {
+		return true
+	}
+	h := hostName(r.Host)
+	if p.allowedHosts[h] {
+		return true
+	}
+	a.logRefused(h)
+	return false
 }
 
 const maxRefusedHosts = 100

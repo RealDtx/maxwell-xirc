@@ -180,6 +180,11 @@ func TestHub_Kick(t *testing.T) {
 		t.Errorf("%d clients, want 2", n)
 	}
 	hub.Unregister(chans[0]) // the client's own cleanup after a kick
+	hub.KickNetwork()
+	if !closed(network) || closed(other) || hub.ClientCount() != 1 {
+		t.Errorf("KickNetwork: network %v, user %v, %d left", closed(network), closed(other), hub.ClientCount())
+	}
 	var nilHub *Hub
 	nilHub.Kick(1) // servers without a WebSocket hub
+	nilHub.KickNetwork()
 }

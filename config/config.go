@@ -85,7 +85,7 @@ type AuthConfig struct {
 	// TrustedProxies are peers whose X-Forwarded-For/-Proto headers are believed.
 	TrustedProxies []string `yaml:"trusted_proxies" json:"trusted_proxies"`
 	// AllowedHosts are further host names under which trusted-network clients
-	// skip login. IPs and local names (nas, *.local, *.lan, …) always count.
+	// (and the Docker host's browser) skip login. IPs and local names (nas, *.local, *.lan, …) always count.
 	AllowedHosts []string `yaml:"allowed_hosts" json:"allowed_hosts"`
 }
 
