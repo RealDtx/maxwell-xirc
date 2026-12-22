@@ -21,6 +21,13 @@ import (
 // 30s, so a live server always answers in time.
 const readTimeout = 3 * time.Minute
 
+// A write that takes longer than this ends the connection: the server has
+// stopped reading. QUIT is a courtesy and gets less.
+const (
+	writeTimeout = 10 * time.Second
+	quitTimeout  = time.Second
+)
+
 // RawClient is a minimal stdlib IRC client implementing IRCClient.
 type RawClient struct {
 	addr      string // host:port
@@ -49,7 +56,10 @@ type RawClient struct {
 	ctx    context.Context // cancelled by Close: ends the dial, and the end is ours
 	cancel context.CancelFunc
 
-	readTimeout time.Duration // a field so tests can shorten it
+	writeMu sync.Mutex // one write at a time: they would share the conn's write deadline
+
+	readTimeout  time.Duration // a field so tests can shorten it
+	writeTimeout time.Duration // likewise
 }
 
 // RawClientConfig holds connection parameters.
@@ -81,6 +91,7 @@ func NewRawClient(cfg RawClientConfig) *RawClient {
 		ctx:          ctx,
 		cancel:       cancel,
 		readTimeout:  readTimeout,
+		writeTimeout: writeTimeout,
 	}
 }
 
@@ -141,20 +152,39 @@ func (c *RawClient) dial() (net.Conn, error) {
 }
 
 func (c *RawClient) send(conn net.Conn, format string, args ...interface{}) {
-	writeLine(conn, fmt.Sprintf(format, args...))
+	c.writeLine(conn, fmt.Sprintf(format, args...))
 }
 
 // writeLine is the single exit to the wire. A line carrying CR/LF/NUL (e.g.
 // from a user-supplied target or message) is dropped, never split into
 // extra IRC commands.
-func writeLine(conn net.Conn, line string) {
+func (c *RawClient) writeLine(conn net.Conn, line string) {
 	if HasLineBreak(line) {
 		log.Printf("irc send refused: line contains CR/LF/NUL: %.80q", line)
 		return
 	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	write(conn, line, c.writeTimeout)
+}
+
+// write puts one line on the wire; the caller holds writeMu. A failed write
+// ends the connection, which makes Connect return.
+func write(conn net.Conn, line string, timeout time.Duration) {
+	conn.SetWriteDeadline(time.Now().Add(timeout))
 	if _, err := fmt.Fprintf(conn, "%s\r\n", line); err != nil {
 		log.Printf("irc send error: %v", err)
+		hangUp(conn)
 	}
+}
+
+// hangUp closes the socket without a goodbye: closing a TLS conn would first try
+// to send one, and block if the server is not reading.
+func hangUp(conn net.Conn) {
+	if t, ok := conn.(*tls.Conn); ok {
+		conn = t.NetConn()
+	}
+	conn.Close()
 }
 
 // Connect connects and blocks until disconnected.
@@ -305,11 +335,20 @@ func (c *RawClient) Connect() error {
 func (c *RawClient) Close() {
 	c.cancel() // first: ends a dial, and tells Connect it was us
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.conn != nil {
-		fmt.Fprintf(c.conn, "QUIT :bye\r\n") //nolint:errcheck
-		c.conn.Close()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return
 	}
+	// A writer that holds the conn may be stuck: do not queue behind it, closing
+	// the socket releases it.
+	if !c.writeMu.TryLock() {
+		hangUp(conn)
+		return
+	}
+	defer c.writeMu.Unlock()
+	write(conn, "QUIT :bye", quitTimeout)
+	conn.Close()
 }
 
 func (c *RawClient) Join(channel, key string) {
@@ -353,9 +392,7 @@ func (c *RawClient) SendLine(line string) {
 	if conn == nil {
 		return
 	}
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	writeLine(conn, line)
-	conn.SetWriteDeadline(time.Time{}) // clear deadline
+	c.writeLine(conn, line)
 }
 
 // ircPrefix holds parsed prefix info.
