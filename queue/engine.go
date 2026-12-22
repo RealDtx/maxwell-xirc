@@ -76,6 +76,7 @@ type Engine struct {
 	transferMu      sync.Mutex
 	activeTransfers map[int64]*dcc.Transfer
 	activeDestPaths map[string]bool // base filenames currently being transferred
+	cancels         map[int64]int   // Cancel calls per download, see cancelCount
 }
 
 func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCfg *config.StorageConfig, maxConcurrent int) *Engine {
@@ -89,6 +90,7 @@ func NewEngine(store db.Store, bus *irc.EventBus, ircMgr *irc.Manager, storageCf
 		pendingByBot:    make(map[string]*PendingRequest),
 		activeTransfers: make(map[int64]*dcc.Transfer),
 		activeDestPaths: make(map[string]bool),
+		cancels:         make(map[int64]int),
 	}
 	if storageCfg != nil {
 		e.storage = *storageCfg
@@ -149,6 +151,7 @@ func (e *Engine) Cancel(downloadID int64) error {
 	}
 
 	e.transferMu.Lock()
+	e.cancels[downloadID]++
 	tr := e.activeTransfers[downloadID]
 	e.transferMu.Unlock()
 	if pending != nil {
@@ -165,6 +168,14 @@ func (e *Engine) Cancel(downloadID int64) error {
 		tr.Cancel()
 	}
 	return nil
+}
+
+// cancelCount changes with every cancel of a download. Unlike the status, it
+// still shows a cancel after a retry has queued the download again.
+func (e *Engine) cancelCount(downloadID int64) int {
+	e.transferMu.Lock()
+	defer e.transferMu.Unlock()
+	return e.cancels[downloadID]
 }
 
 // takePending removes and returns the pending request of a download, if any.
@@ -756,12 +767,24 @@ func (e *Engine) handleMessage(ev irc.Event) {
 func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer, destPath string, passivePorts string) {
 	defer e.wg.Done()
 	var listener net.Listener
+	release := func() {
+		e.transferMu.Lock()
+		delete(e.activeDestPaths, filepath.Base(destPath))
+		e.transferMu.Unlock()
+	}
 	if offer.Passive {
+		cancels := e.cancelCount(dl.ID)
 		l, err := e.answerPassive(dl.ServerID, bot, offer, passivePorts)
+		if e.cancelCount(dl.ID) != cancels { // cancelled while we were answering
+			if l != nil {
+				l.Close()
+			}
+			release()
+			e.TryDispatchQueued()
+			return
+		}
 		if err != nil {
-			e.transferMu.Lock()
-			delete(e.activeDestPaths, filepath.Base(destPath))
-			e.transferMu.Unlock()
+			release()
 			log.Printf("download %d: %v", dl.ID, err)
 			e.cancelAtBot(dl.ServerID, bot)
 			e.failDownload(dl.ID, err.Error())

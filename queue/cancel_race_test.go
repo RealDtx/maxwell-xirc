@@ -2,6 +2,7 @@ package queue
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -394,5 +395,52 @@ func TestCancelWhileAnsweringPassiveOffer(t *testing.T) {
 			c.Close() // hang up, or the listener waits two minutes
 		}
 		<-done
+	}
+}
+
+// Cancel and retry can both happen while a passive offer is being answered. The
+// row is "queued" again then, so the old answer must notice the cancel itself.
+func TestCancelAndRetryWhileAnsweringPassiveOffer(t *testing.T) {
+	// A DNS server that answers nothing until released, for the public host name.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	old := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		once.Do(func() { close(entered) })
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, errors.New("no DNS in this test")
+	}}
+	defer func() { net.DefaultResolver = old }()
+
+	r := newRaceRig(t) // dials 127.0.0.1, so it needs no DNS
+	r.e.SetPassive("41000-41050", "public.example.invalid")
+	a := r.add(1, "a.bin")
+	r.e.queue.Update(a.ID, func(d *db.Download) bool { d.Status = "downloading"; return true })
+
+	done := make(chan struct{})
+	r.e.wg.Add(1)
+	go func() {
+		defer close(done)
+		r.e.startTransfer(a, "Bot", &dcc.DCCOffer{Filename: "a.bin", Size: 5, Passive: true, Token: "7"},
+			filepath.Join(t.TempDir(), "a.bin"), "41000-41050")
+	}()
+	<-entered
+	if err := r.e.Cancel(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.queue.Retry(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+
+	if s := r.status(a.ID); s == "failed" {
+		t.Error("the cancelled attempt marked the retried download failed")
+	}
+	if r.sawFailedEvent() {
+		t.Error("published a failed event for the retried download")
 	}
 }
