@@ -1,6 +1,10 @@
 package irc
 
 import (
+	"bytes"
+	"log"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -75,7 +79,7 @@ func TestEventBus_SlowSubscriber_DoesNotBlock(t *testing.T) {
 	// Don't read from ch — should not block the publisher
 	done := make(chan struct{})
 	go func() {
-		for i := 0; i < 200; i++ {
+		for i := 0; i < 5000; i++ {
 			bus.Publish(Event{Type: EventIRCMessage, Data: i})
 		}
 		close(done)
@@ -105,4 +109,81 @@ func TestEventBus_ConcurrentPublish(t *testing.T) {
 
 	wg.Wait()
 	// If we get here without panic/deadlock, concurrent publish is safe
+}
+
+func TestEventBus_FilteredSubscriber_KeepsItsEvents(t *testing.T) {
+	bus := NewEventBus()
+	ch := bus.Subscribe(EventIRCMessage)
+	defer bus.Unsubscribe(ch)
+
+	for i := 0; i < 5000; i++ {
+		bus.Publish(Event{Type: EventDownloadProgress})
+	}
+	bus.Publish(Event{Type: EventIRCMessage, Data: "offer"})
+
+	select {
+	case ev := <-ch:
+		if ev.Type != EventIRCMessage {
+			t.Errorf("received %s, want only %s", ev.Type, EventIRCMessage)
+		}
+	default:
+		t.Error("message lost behind events the subscriber did not ask for")
+	}
+}
+
+type logHook func(p []byte)
+
+func (h logHook) Write(p []byte) (int, error) { h(p); return len(p), nil }
+
+func TestEventBus_ReportsDroppedEvents(t *testing.T) {
+	bus := NewEventBus()
+	bus.dropLogInterval = 100 * time.Millisecond
+	ch := bus.Subscribe()
+	defer bus.Unsubscribe(ch)
+
+	var logged bytes.Buffer
+	log.SetOutput(logHook(func(p []byte) {
+		bus.Unsubscribe(bus.Subscribe()) // hangs if the bus logs under its lock
+		logged.Write(p)
+	}))
+	defer log.SetOutput(os.Stderr)
+
+	publish := func(n int) {
+		for i := 0; i < n; i++ {
+			bus.Publish(Event{Type: EventIRCMessage})
+		}
+	}
+	publish(cap(ch) + 5)
+	if got := logged.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, " 1 event(s) lost") {
+		t.Fatalf("first drop: log = %q, want one line reporting 1 event", got)
+	}
+	logged.Reset()
+	time.Sleep(150 * time.Millisecond)
+	publish(1)
+	if got := logged.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, " 5 event(s) lost") {
+		t.Errorf("after the interval: log = %q, want one line reporting 5 events", got)
+	}
+}
+
+// A subscriber publishing while it handles an event must not deadlock the bus,
+// even with its own backlog full.
+func TestEventBus_SubscriberMayPublish(t *testing.T) {
+	bus := NewEventBus()
+	ch := bus.Subscribe(EventIRCMessage)
+	defer bus.Unsubscribe(ch)
+	bus.Publish(Event{Type: EventIRCMessage})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ch
+		for i := 0; i < 5000; i++ {
+			bus.Publish(Event{Type: EventIRCMessage})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscriber deadlocked publishing")
+	}
 }

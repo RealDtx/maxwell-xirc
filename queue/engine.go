@@ -177,7 +177,7 @@ func (e *Engine) Start() {
 	if err := e.queue.RequeueInterrupted(); err != nil {
 		log.Printf("warning: failed to requeue interrupted downloads: %v", err)
 	}
-	e.eventCh = e.bus.Subscribe()
+	e.eventCh = e.bus.Subscribe(irc.EventIRCMessage) // it must not lose offers to progress events
 	go e.loop()
 }
 
@@ -713,15 +713,24 @@ func (e *Engine) handleMessage(ev irc.Event) {
 	e.activeDestPaths[filepath.Base(destPath)] = true
 	e.transferMu.Unlock()
 
+	// Start transfer in goroutine
+	e.wg.Add(1)
+	go e.startTransfer(dl, ev.Nick, offer, destPath, passivePorts)
+}
+
+// startTransfer runs off the event loop: answering a passive offer can block for
+// seconds (public IP lookup), and offers arriving meanwhile must not be lost.
+func (e *Engine) startTransfer(dl *db.Download, bot string, offer *dcc.DCCOffer, destPath string, passivePorts string) {
+	defer e.wg.Done()
 	var listener net.Listener
 	if offer.Passive {
-		l, err := e.answerPassive(dl.ServerID, ev.Nick, offer, passivePorts)
+		l, err := e.answerPassive(dl.ServerID, bot, offer, passivePorts)
 		if err != nil {
 			e.transferMu.Lock()
 			delete(e.activeDestPaths, filepath.Base(destPath))
 			e.transferMu.Unlock()
 			log.Printf("download %d: %v", dl.ID, err)
-			e.cancelAtBot(dl.ServerID, ev.Nick)
+			e.cancelAtBot(dl.ServerID, bot)
 			e.queue.MarkFailed(dl.ID, err.Error())
 			e.TryDispatchQueued()
 			return
@@ -729,12 +738,7 @@ func (e *Engine) handleMessage(ev irc.Event) {
 		listener = l
 	}
 
-	// Start transfer in goroutine
-	e.wg.Add(1)
-	go func() {
-		defer e.wg.Done()
-		e.runTransfer(dl.ID, offer, destPath, listener)
-	}()
+	e.runTransfer(dl.ID, offer, destPath, listener)
 }
 
 // uniqueDestPathLocked returns a unique destination path for filename under
