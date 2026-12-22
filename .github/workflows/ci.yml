@@ -9,17 +9,26 @@ on:
       - master
   workflow_dispatch: # manual "Run workflow" button in the Actions tab
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          echo "$unformatted"
+          test -z "$unformatted"
 
       - name: Run go vet
         run: go vet ./...
@@ -32,3 +41,18 @@ jobs:
 
       - name: Check deploy scripts
         run: for f in scripts/*.sh; do bash -n "$f"; done && bash scripts/test-proxy-templates.sh && bash scripts/test-install-lib.sh
+
+  # Separate job: runs in parallel, the race detector is slow.
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests with the race detector
+        run: go test -race ./...
