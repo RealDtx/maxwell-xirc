@@ -217,12 +217,12 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-	if s.ircMgr != nil {
-		s.ircMgr.DisconnectServer(id)
-	}
 	if err := s.store.DeleteServer(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.ircMgr != nil {
+		s.ircMgr.RemoveServer(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }

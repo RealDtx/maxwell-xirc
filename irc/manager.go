@@ -118,6 +118,17 @@ func (m *Manager) DisconnectServer(serverID int64) error {
 	return nil
 }
 
+// RemoveServer disconnects a deleted server and forgets its connection.
+func (m *Manager) RemoveServer(serverID int64) {
+	m.mu.Lock()
+	conn := m.connections[serverID]
+	delete(m.connections, serverID)
+	m.mu.Unlock()
+	if conn != nil {
+		conn.Disconnect()
+	}
+}
+
 func (m *Manager) GetConnection(serverID int64) *Connection {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
