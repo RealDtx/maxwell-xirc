@@ -2,6 +2,12 @@
 
 Notable changes per release. Older releases: see the GitHub release pages.
 
+## [v0.15.1-beta] - 2026-12-22
+
+### Fixed
+- **MySQL 8:** xirc now starts on MySQL 8; creating the tables used to fail with "BLOB, TEXT, GEOMETRY or JSON column 'tags' can't have a default value". MariaDB was not affected.
+- **MySQL 8:** loading the sample lines that no parse pattern matched no longer fails.
+
 ## [v0.15.0-beta] - 2026-12-22
 
 ### Added
